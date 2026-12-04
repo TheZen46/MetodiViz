@@ -2,11 +2,11 @@
 
 Applicazione web locale per studiare le dimostrazioni del corso di Metodi Matematici attraverso grafici interattivi 3D, 2D e nel piano complesso. Funziona interamente nel browser, senza backend esterni.
 
-Il progetto è alla versione `0.2.0`: il motore di calcolo, i tre visualizzatori, l'editor LaTeX visivo e tutte le 18 dimostrazioni del corso sono completi e testati.
+Il progetto è alla versione `0.3.0`: oltre a tutte le 18 dimostrazioni del corso, include 5 laboratori da lavagna (differenziabilità, Hessiana, Lagrange, superfici parametriche e Jacobiano polare), superfici parametriche 3D, curve di livello 2D, tracciamento locale dello studio e salvataggio delle scene nel browser.
 
 ## Stato delle dimostrazioni
 
-Tutte le 18 dimostrazioni dei quattro blocchi del corso sono attive con passaggi sincronizzati e misure live:
+Tutte le 18 dimostrazioni dei quattro blocchi del corso e i 5 laboratori aggiuntivi sono attivi con passaggi sincronizzati e misure live:
 
 | Blocco | Dimostrazioni incluse |
 | :--- | :--- |
@@ -40,7 +40,7 @@ npm install
 npm run dev
 ```
 
-Su Windows puoi anche fare doppio clic su `avvia.bat`, che installa le dipendenze se mancanti e apre l'applicazione nel browser. Durante `npm install`, lo script `postinstall` copia localmente i font e i suoni di MathLive in `public/mathlive/` in modo che l'editor funzioni anche offline.
+Su Windows puoi fare doppio clic su `avvia.bat`, su macOS o Linux puoi eseguire `./avvia.sh`. Entrambi installano le dipendenze se mancanti e aprono l'applicazione nel browser. Durante `npm install`, lo script `postinstall` copia localmente i font e i suoni di MathLive in `public/mathlive/` in modo che l'editor funzioni anche offline.
 
 ## Comandi di sviluppo
 

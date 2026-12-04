@@ -28,4 +28,21 @@ describe('MathScene DSL parser & serializer', () => {
     expect(res.errors.length).toBe(1);
     expect(res.errors[0].line).toBe(2);
   });
+
+  it('parses and serializes parametric 3D surfaces and 2D levelsets', () => {
+    const dsl = `view: 3d
+range: x in [-2, 2], y in [-2, 2], z in [-2, 2]
+
+parametric T: ((1.5 + 0.5\\cos(v))\\cos(u), (1.5 + 0.5\\cos(v))\\sin(u), 0.5\\sin(v)) for u in [0, 2\\pi], v in [0, 2\\pi] color #38bdf8
+levelset L: x + y = [-2, 0, 2] color #e5a93c`;
+
+    const p1 = parseDsl(dsl);
+    expect(p1.errors).toEqual([]);
+    expect(p1.scene.objects.length).toBe(2);
+    const out = serializeSceneToDsl(p1.scene);
+    const p2 = parseDsl(out);
+    expect(p2.errors).toEqual([]);
+    expect(p2.scene.objects[0].kind).toBe('parametric');
+    expect(p2.scene.objects[1].kind).toBe('levelset');
+  });
 });

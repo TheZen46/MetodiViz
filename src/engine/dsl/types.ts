@@ -120,9 +120,35 @@ export interface PointObject {
   draggable?: boolean;
 }
 
+export interface ParametricSurfaceObject {
+  kind: 'parametric';
+  id: string;
+  xExpr: string;
+  yExpr: string;
+  zExpr: string;
+  uMin: string;
+  uMax: string;
+  vMin: string;
+  vMax: string;
+  color: string;
+  visible: boolean;
+  wireframe?: boolean;
+}
+
+export interface LevelSetObject {
+  kind: 'levelset';
+  id: string;
+  expr: string;
+  levels: number[];
+  color: string;
+  visible: boolean;
+}
+
 export type SceneObject =
   | SurfaceObject
+  | ParametricSurfaceObject
   | PlotObject
+  | LevelSetObject
   | CurveObject
   | PolygonalObject
   | VectorFieldObject

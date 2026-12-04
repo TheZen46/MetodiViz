@@ -31,9 +31,15 @@ Ogni oggetto ha un identificatore univoco dopo la parola chiave. Alla fine della
 surface S: z = \frac{x^2 - y^2}{2} color #38bdf8
 surface W: z = \sin(x)\cos(y) wireframe color #a78bfa
 
+# Superficie parametrica 3D in (u, v)
+parametric T: ((1.5 + 0.5\cos(v))\cos(u), (1.5 + 0.5\cos(v))\sin(u), 0.5\sin(v)) for u in [0, 2\pi], v in [0, 2\pi] color #38bdf8
+
 # Funzione 2D y = f(x), con opzione dashed
 plot f: y = \frac{4}{\pi}\sum_{k=1}^{N} \frac{\sin((2k-1)x)}{2k-1} color #38bdf8
 plot g: y = \sin(x) dashed color #94a3b8
+
+# Curve di livello 2D f(x, y) = c
+levelset L: x + y = [-2, -1, 0, 1, 2] color #38bdf8
 
 # Curva parametrica 2D o 3D su [tMin, tMax]
 curve gamma: (\cos(t), \sin(t), 0.25 \cdot t) for t in [0, 4\pi] color #38bdf8
@@ -70,6 +76,8 @@ measure "Circuitazione bordo" = gaussGreenLine(D)
 measure "Integrale doppio rotore" = gaussGreenDouble(D)
 measure "Integrale sul contorno C" = contourIntegral(C)
 measure "2 pi i * Somma Residui" = residuesSum(C)
+measure "det H(0,0)" = hessianDet(f, 0, 0)
+measure "Classificazione" = hessianClass(f, 0, 0)
 ```
 
 Puoi anche mostrare un'espressione aritmetica basata sui parametri, ad esempio `measure "Armoniche" = N`.
@@ -115,4 +123,6 @@ pole z_2: (2.5, -0.4) color #f59e0b
 
 measure "Integrale sul contorno C" = contourIntegral(C)
 measure "2 pi i * Somma Residui" = residuesSum(C)
+measure "det H(0,0)" = hessianDet(f, 0, 0)
+measure "Classificazione" = hessianClass(f, 0, 0)
 ```

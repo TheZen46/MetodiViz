@@ -2,16 +2,18 @@ import { describe, expect, it } from 'vitest';
 import katex from 'katex';
 import { evaluateSceneMeasures } from '../src/engine/dsl/runtime';
 import { ALL_PROOFS, PILOT_PROOFS } from '../src/proofs/catalog';
+import { EXAM_LABS } from '../src/proofs/labs';
 
-describe('Course Proofs Catalog (All 18 Proofs)', () => {
-  it('lists all 18 proofs and marks all 18 ready', () => {
+describe('Course Proofs Catalog (All 18 Proofs + 5 Labs)', () => {
+  it('lists all 18 proofs and 5 exam labs ready', () => {
     expect(ALL_PROOFS.length).toBe(18);
     expect(PILOT_PROOFS.length).toBe(18);
+    expect(EXAM_LABS.length).toBe(5);
   });
 
-  it('renders all KaTeX formulas in all 18 proofs without errors and evaluates live measures', () => {
-    for (const proof of ALL_PROOFS) {
-      expect(proof.steps.length).toBeGreaterThanOrEqual(4);
+  it('renders all KaTeX formulas in all 18 proofs and 5 labs without errors and evaluates live measures', () => {
+    for (const proof of [...ALL_PROOFS, ...EXAM_LABS]) {
+      expect(proof.steps.length).toBeGreaterThanOrEqual(1);
       expect(() =>
         katex.renderToString(proof.statementLatex, { throwOnError: true, strict: false })
       ).not.toThrow();

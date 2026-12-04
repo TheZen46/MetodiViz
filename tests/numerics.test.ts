@@ -8,6 +8,7 @@ import {
   evaluateFourierPartialSum,
   fourierCoefficients,
   gaussGreenVerify,
+  hessian2D,
   polygonalLength,
   upperSemicircleIntegralComplex,
 } from '../src/engine/math/numerics';
@@ -98,5 +99,18 @@ describe('numerics engine', () => {
     const large = cAbs(upperSemicircleIntegralComplex(fz, 10.0, 256));
     expect(large).toBeLessThan(small);
     expect(large).toBeLessThan(0.05);
+  });
+
+  it('classifies critical points via 2D Hessian matrix', () => {
+    const minRes = hessian2D((x, y) => x * x + 2 * y * y, 0, 0);
+    expect(minRes.classification).toBe('Minimo locale');
+    expect(minRes.det).toBeCloseTo(8, 3);
+
+    const maxRes = hessian2D((x, y) => -x * x - y * y, 0, 0);
+    expect(maxRes.classification).toBe('Massimo locale');
+
+    const saddleRes = hessian2D((x, y) => x * x - y * y, 0, 0);
+    expect(saddleRes.classification).toBe('Punto di sella');
+    expect(saddleRes.det).toBeLessThan(0);
   });
 });

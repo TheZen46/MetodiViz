@@ -2,7 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { buildParamScope, compileRealExpr } from '../engine/dsl/runtime';
-import { CurveObject, PointObject, PolygonalObject, SceneSpec, SurfaceObject } from '../engine/dsl/types';
+import {
+  CurveObject,
+  ParametricSurfaceObject,
+  PointObject,
+  PolygonalObject,
+  SceneSpec,
+  SurfaceObject,
+} from '../engine/dsl/types';
 import { curvePointAndTangent, partialDerivatives2D, polygonalVertices } from '../engine/math/numerics';
 
 interface View3DProps {
@@ -49,6 +56,40 @@ function heightColor(t: number): [number, number, number] {
   return [c.r, c.g, c.b];
 }
 
+function buildIndexedMesh(
+  positions: number[],
+  colors: number[],
+  segsU: number,
+  segsV: number,
+  isWireframe: boolean
+): THREE.Mesh {
+  const indices: number[] = [];
+  for (let iv = 0; iv < segsV; iv++) {
+    for (let iu = 0; iu < segsU; iu++) {
+      const a = iv * (segsU + 1) + iu;
+      const b = a + 1;
+      const c = a + (segsU + 1);
+      const d = c + 1;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshPhongMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+    wireframe: isWireframe,
+    shininess: 35,
+    transparent: true,
+    opacity: 0.92,
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
 export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -57,7 +98,9 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   const dynamicGroupRef = useRef<THREE.Group | null>(null);
   const tangentGroupRef = useRef<THREE.Group | null>(null);
   const sectionMeshRef = useRef<THREE.Mesh | null>(null);
-  const surfaceMeshesRef = useRef<Array<{ mesh: THREE.Mesh; id: string; fn: (x: number, y: number) => number }>>([]);
+  const surfaceMeshesRef = useRef<
+    Array<{ mesh: THREE.Mesh; id: string; fn?: (x: number, y: number) => number }>
+  >([]);
   const curveLinesRef = useRef<Array<{ line: THREE.Line; id: string }>>([]);
 
   const [tool, setTool] = useState<Tool3D>('orbit');
@@ -196,11 +239,11 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         const hit = hits[0];
         const entry = surfaceMeshesRef.current.find((s) => s.mesh === hit.object);
         const p = hit.point;
-        if (entry) {
+        if (entry?.fn) {
           const d = partialDerivatives2D(entry.fn, p.x, p.y);
           setProbe({ x: p.x, y: p.y, z: p.z, fx: d.fx, fy: d.fy, sourceLabel: entry.id });
         } else {
-          setProbe({ x: p.x, y: p.y, z: p.z, sourceLabel: 'Superficie' });
+          setProbe({ x: p.x, y: p.y, z: p.z, sourceLabel: entry?.id ?? 'Superficie' });
         }
         return;
       }
@@ -231,7 +274,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       if (activeTool === 'tangent' && hits.length > 0) {
         const hit = hits[0];
         const entry = surfaceMeshesRef.current.find((s) => s.mesh === hit.object);
-        if (entry) {
+        if (entry?.fn) {
           const d = partialDerivatives2D(entry.fn, hit.point.x, hit.point.y);
           setTangentInfo({
             x: hit.point.x,
@@ -339,7 +382,6 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       const segs = 60;
       const positions: number[] = [];
       const colors: number[] = [];
-      const indices: number[] = [];
 
       for (let iy = 0; iy <= segs; iy++) {
         const y = yMin + ((yMax - yMin) * iy) / segs;
@@ -355,34 +397,54 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         }
       }
 
-      for (let iy = 0; iy < segs; iy++) {
-        for (let ix = 0; ix < segs; ix++) {
-          const a = iy * (segs + 1) + ix;
-          const b = a + 1;
-          const c = a + (segs + 1);
-          const d = c + 1;
-          indices.push(a, b, d, a, d, c);
+      const mesh = buildIndexedMesh(positions, colors, segs, segs, Boolean(surf.wireframe || wireframe));
+      group.add(mesh);
+      surfaceMeshesRef.current.push({ mesh, id: surf.id, fn });
+    }
+
+    // Parametric Surfaces Σ(u, v)
+    const paramSurfaces = scene.objects.filter(
+      (o): o is ParametricSurfaceObject => o.kind === 'parametric' && o.visible
+    );
+    for (const pSurf of paramSurfaces) {
+      const fxC = compileRealExpr(pSurf.xExpr, scope);
+      const fyC = compileRealExpr(pSurf.yExpr, scope);
+      const fzC = compileRealExpr(pSurf.zExpr, scope);
+      const uMinC = compileRealExpr(pSurf.uMin, scope);
+      const uMaxC = compileRealExpr(pSurf.uMax, scope);
+      const vMinC = compileRealExpr(pSurf.vMin, scope);
+      const vMaxC = compileRealExpr(pSurf.vMax, scope);
+      if (!fxC || !fyC || !fzC || !uMinC || !uMaxC || !vMinC || !vMaxC) continue;
+
+      const uMin = uMinC({});
+      const uMax = uMaxC({});
+      const vMin = vMinC({});
+      const vMax = vMaxC({});
+      const segsU = 44;
+      const segsV = 36;
+      const positions: number[] = [];
+      const colors: number[] = [];
+
+      for (let iv = 0; iv <= segsV; iv++) {
+        const v = vMin + ((vMax - vMin) * iv) / segsV;
+        for (let iu = 0; iu <= segsU; iu++) {
+          const u = uMin + ((uMax - uMin) * iu) / segsU;
+          const x = fxC({ u, v });
+          const y = fyC({ u, v });
+          const z = fzC({ u, v });
+          const px = Number.isFinite(x) ? x : 0;
+          const py = Number.isFinite(y) ? y : 0;
+          const pz = Number.isFinite(z) ? z : 0;
+          positions.push(px, py, pz);
+          const normZ = (pz - zMin) / Math.max(1e-6, zMax - zMin);
+          const [r, g, b] = heightColor(normZ);
+          colors.push(r, g, b);
         }
       }
 
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-      geo.setIndex(indices);
-      geo.computeVertexNormals();
-
-      const mat = new THREE.MeshPhongMaterial({
-        vertexColors: true,
-        side: THREE.DoubleSide,
-        wireframe: Boolean(surf.wireframe || wireframe),
-        shininess: 35,
-        transparent: true,
-        opacity: 0.92,
-      });
-
-      const mesh = new THREE.Mesh(geo, mat);
+      const mesh = buildIndexedMesh(positions, colors, segsU, segsV, Boolean(pSurf.wireframe || wireframe));
       group.add(mesh);
-      surfaceMeshesRef.current.push({ mesh, id: surf.id, fn });
+      surfaceMeshesRef.current.push({ mesh, id: pSurf.id });
     }
 
     // Curves 3D

@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeftClose, PanelLeftOpen, X } from 'lucide-react';
 import { SceneSpec } from '../engine/dsl/types';
 import { ALL_PROOFS } from '../proofs/catalog';
+import { EXAM_LABS } from '../proofs/labs';
 import { ProofDefinition } from '../proofs/types';
 import { KatexBlock } from './KatexBlock';
 import { SceneViewport } from './SceneViewport';
@@ -11,12 +12,25 @@ interface ProofStudioProps {
   onOpenInSandbox: (scene: SceneSpec) => void;
 }
 
+const STUDIED_KEY = 'metodiviz.studied.v1';
+
 const BLOCK_TITLES: Record<1 | 2 | 3 | 4, string> = {
   1: 'Blocco 1: Calcolo Differenziale ℝⁿ',
   2: 'Blocco 2: Curve, Superfici e Integrali',
   3: 'Blocco 3: Serie di Fourier',
   4: 'Blocco 4: Analisi Complessa',
 };
+
+function loadStudiedIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STUDIED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox }) => {
   const firstReady = ALL_PROOFS.find((p) => p.status === 'ready') ?? ALL_PROOFS[0];
@@ -30,7 +44,19 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
   );
   const [mobilePane, setMobilePane] = useState<'proof' | 'viz'>('proof');
 
+  const [studiedIds, setStudiedIds] = useState<string[]>(() => loadStudiedIds());
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'Pinamonti' | 'Benini' | 'todo'>('all');
+
   const indexTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STUDIED_KEY, JSON.stringify(studiedIds));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [studiedIds]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1160px)');
@@ -86,6 +112,29 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
     }
   };
 
+  const toggleStudied = (id: string) => {
+    setStudiedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const matchesFilter = (p: ProofDefinition) => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesText =
+      !q ||
+      p.title.toLowerCase().includes(q) ||
+      p.number.toLowerCase().includes(q) ||
+      p.lecturer.toLowerCase().includes(q);
+    if (!matchesText) return false;
+    if (filterMode === 'Pinamonti') return p.lecturer === 'Pinamonti';
+    if (filterMode === 'Benini') return p.lecturer === 'Benini';
+    if (filterMode === 'todo') return !studiedIds.includes(p.id);
+    return true;
+  };
+
+  const filteredProofs = useMemo(() => ALL_PROOFS.filter(matchesFilter), [searchQuery, filterMode, studiedIds]);
+  const filteredLabs = useMemo(() => EXAM_LABS.filter(matchesFilter), [searchQuery, filterMode, studiedIds]);
+  const studiedCount = ALL_PROOFS.filter((p) => studiedIds.includes(p.id)).length;
+  const isCurrentStudied = studiedIds.includes(selectedProof.id);
+
   return (
     <div className="workspace-body">
       <div className="mobile-pane-switch" role="group" aria-label="Pannello attivo su schermo piccolo">
@@ -119,11 +168,16 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
 
       <aside
         id="proof-catalog-nav"
-        aria-label="Indice delle 18 dimostrazioni"
+        aria-label="Indice delle 18 dimostrazioni e dei 5 laboratori"
         className={`sidebar ${indexOpen ? '' : 'collapsed'}`}
       >
         <div className="sidebar-header">
-          <h2 className="sidebar-title">Indice del corso (18)</h2>
+          <div>
+            <h2 className="sidebar-title">Indice del corso</h2>
+            <div className="sidebar-progress">
+              Ripassate: {studiedCount} / {ALL_PROOFS.length}
+            </div>
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -137,33 +191,111 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
           </button>
         </div>
 
-        {([1, 2, 3, 4] as const).map((blk) => {
-          const items = ALL_PROOFS.filter((p) => p.block === blk);
-          return (
-            <div className="sidebar-section" key={blk}>
-              <div className="sidebar-block-title">{BLOCK_TITLES[blk]}</div>
-              {items.map((proof) => (
-                <button
-                  key={proof.id}
-                  type="button"
-                  aria-current={selectedProof.id === proof.id ? 'page' : undefined}
-                  className={`proof-nav-item ${proof.status === 'planned' ? 'planned' : ''}`}
-                  onClick={() => handleSelectProof(proof)}
-                >
-                  <span>
-                    <span className="proof-num">{proof.number}</span>
-                    {proof.title}
-                  </span>
-                  {proof.status === 'ready' ? (
-                    <span className="status-tag-ready">Attiva</span>
-                  ) : (
-                    <span className="status-tag-soon">Fase 2</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          );
-        })}
+        <div className="sidebar-filters">
+          <label htmlFor="proof-search" className="sr-only">
+            Cerca dimostrazione o laboratorio
+          </label>
+          <input
+            id="proof-search"
+            type="search"
+            className="text-input"
+            placeholder="Cerca numero o titolo..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <div className="filter-pills" role="group" aria-label="Filtra elenco">
+            {(
+              [
+                ['all', 'Tutte'],
+                ['Pinamonti', 'Pinamonti'],
+                ['Benini', 'Benini'],
+                ['todo', 'Da fare'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className="viz-btn"
+                aria-pressed={filterMode === key}
+                onClick={() => setFilterMode(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredProofs.length === 0 && filteredLabs.length === 0 ? (
+          <div className="sidebar-section">
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', margin: '0 0 8px' }}>
+              Nessuna voce corrisponde ai filtri attuali.
+            </p>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                setSearchQuery('');
+                setFilterMode('all');
+              }}
+            >
+              Azzera filtri
+            </button>
+          </div>
+        ) : (
+          <>
+            {([1, 2, 3, 4] as const).map((blk) => {
+              const items = filteredProofs.filter((p) => p.block === blk);
+              if (items.length === 0) return null;
+              return (
+                <div className="sidebar-section" key={blk}>
+                  <div className="sidebar-block-title">{BLOCK_TITLES[blk]}</div>
+                  {items.map((proof) => {
+                    const done = studiedIds.includes(proof.id);
+                    return (
+                      <button
+                        key={proof.id}
+                        type="button"
+                        aria-current={selectedProof.id === proof.id ? 'page' : undefined}
+                        className="proof-nav-item"
+                        onClick={() => handleSelectProof(proof)}
+                      >
+                        <span>
+                          <span className="proof-num">{proof.number}</span>
+                          {proof.title}
+                        </span>
+                        {done && <span className="status-tag-ready">Fatta</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
+            {filteredLabs.length > 0 && (
+              <div className="sidebar-section">
+                <div className="sidebar-block-title">Laboratori da lavagna ({filteredLabs.length})</div>
+                {filteredLabs.map((lab) => {
+                  const done = studiedIds.includes(lab.id);
+                  return (
+                    <button
+                      key={lab.id}
+                      type="button"
+                      aria-current={selectedProof.id === lab.id ? 'page' : undefined}
+                      className="proof-nav-item"
+                      onClick={() => handleSelectProof(lab)}
+                    >
+                      <span>
+                        <span className="proof-num">{lab.number}</span>
+                        {lab.title}
+                      </span>
+                      {done && <span className="status-tag-ready">Fatta</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
       </aside>
 
       <section
@@ -184,7 +316,7 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
             ) : (
               <PanelLeftOpen size={15} aria-hidden="true" />
             )}
-            Indice (18)
+            Indice ({ALL_PROOFS.length + EXAM_LABS.length})
           </button>
 
           <button
@@ -216,101 +348,81 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
             </ul>
           </div>
 
-          {selectedProof.status === 'ready' ? (
-            <>
-              <div className="proof-actions-bar">
+          <div className="proof-actions-bar">
+            <button
+              type="button"
+              className={`ghost-btn ${oralMode ? 'active' : ''}`}
+              aria-pressed={oralMode}
+              onClick={() => {
+                setOralMode((v) => !v);
+                setRevealedUpTo(stepIdx);
+              }}
+            >
+              {oralMode ? 'Modalità Lavagna attiva' : 'Modalità Lavagna (Orale)'}
+            </button>
+
+            <button
+              type="button"
+              className={`ghost-btn ${isCurrentStudied ? 'active' : ''}`}
+              aria-pressed={isCurrentStudied}
+              onClick={() => toggleStudied(selectedProof.id)}
+            >
+              {isCurrentStudied ? 'Studiata' : 'Segna come studiata'}
+            </button>
+          </div>
+
+          {selectedProof.steps.map((st, idx) => {
+            const isHidden = oralMode && idx > revealedUpTo;
+            const isActive = idx === stepIdx;
+            return (
+              <article key={st.title} className={`step-card ${isActive ? 'active' : ''}`}>
                 <button
                   type="button"
-                  className={`ghost-btn ${oralMode ? 'active' : ''}`}
-                  aria-pressed={oralMode}
-                  onClick={() => {
-                    setOralMode((v) => !v);
-                    setRevealedUpTo(stepIdx);
-                  }}
+                  className="step-card-trigger"
+                  aria-current={isActive ? 'step' : undefined}
+                  disabled={isHidden}
+                  onClick={() => setStepIdx(idx)}
                 >
-                  {oralMode ? 'Modalità Lavagna attiva' : 'Modalità Lavagna (Orale)'}
+                  <h3 className="step-card-title">{st.title}</h3>
+                  {isActive && <span className="step-state-label">Attivo</span>}
                 </button>
-              </div>
 
-              {selectedProof.steps.map((st, idx) => {
-                const isHidden = oralMode && idx > revealedUpTo;
-                const isActive = idx === stepIdx;
-                return (
-                  <article key={st.title} className={`step-card ${isActive ? 'active' : ''}`}>
-                    <button
-                      type="button"
-                      className="step-card-trigger"
-                      aria-current={isActive ? 'step' : undefined}
-                      disabled={isHidden}
-                      onClick={() => setStepIdx(idx)}
-                    >
-                      <h3 className="step-card-title">{st.title}</h3>
-                      {isActive && <span className="step-state-label">Attivo</span>}
-                    </button>
-
-                    <div className="step-card-body">
-                      {isHidden ? (
-                        <div className="inline-row" style={{ justifyContent: 'space-between' }}>
-                          <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                            Passaggio nascosto: prova a ricostruirlo a voce prima di svelarlo.
-                          </span>
-                          <button
-                            type="button"
-                            className="primary-btn"
-                            onClick={() => {
-                              setRevealedUpTo(idx);
-                              setStepIdx(idx);
-                            }}
-                          >
-                            Svela
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <p className="step-card-text">{st.explanation}</p>
-                          {st.formulasLatex.map((f, fIdx) => (
-                            <div className="step-formula" key={fIdx}>
-                              <KatexBlock latex={f} />
-                            </div>
-                          ))}
-                          {st.callout && (
-                            <div className={`callout ${st.callout.kind}`}>
-                              <strong>{st.callout.title}:</strong> {st.callout.body}
-                            </div>
-                          )}
-                        </>
-                      )}
+                <div className="step-card-body">
+                  {isHidden ? (
+                    <div className="inline-row" style={{ justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                        Passaggio nascosto: prova a ricostruirlo a voce prima di svelarlo.
+                      </span>
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        onClick={() => {
+                          setRevealedUpTo(idx);
+                          setStepIdx(idx);
+                        }}
+                      >
+                        Svela
+                      </button>
                     </div>
-                  </article>
-                );
-              })}
-            </>
-          ) : (
-            <div className="planned-state-card">
-              <h3>Dimostrazione in programma per la Fase 2</h3>
-              <p>
-                Questa scheda fa parte del catalogo completo del corso ma non ha ancora i passaggi
-                animati. Puoi tornare alle quattro dimostrazioni attive oppure costruire subito una
-                scena dedicata nella Sandbox.
-              </p>
-              <div className="inline-row" style={{ flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="primary-btn"
-                  onClick={() => handleSelectProof(firstReady)}
-                >
-                  Vai a dimostrazione attiva
-                </button>
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  onClick={() => onOpenInSandbox(liveScene)}
-                >
-                  Apri nella Sandbox
-                </button>
-              </div>
-            </div>
-          )}
+                  ) : (
+                    <>
+                      <p className="step-card-text">{st.explanation}</p>
+                      {st.formulasLatex.map((f, fIdx) => (
+                        <div className="step-formula" key={fIdx}>
+                          <KatexBlock latex={f} />
+                        </div>
+                      ))}
+                      {st.callout && (
+                        <div className={`callout ${st.callout.kind}`}>
+                          <strong>{st.callout.title}:</strong> {st.callout.body}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </article>
+            );
+          })}
         </div>
 
         <div className="step-nav-footer">
@@ -345,7 +457,7 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
           scene={liveScene}
           theme={theme}
           onSceneChange={setLiveScene}
-          allowAddObjects={selectedProof.status === 'ready'}
+          allowAddObjects
         />
       </div>
     </div>

@@ -7,6 +7,7 @@ import {
   divergenceVerify2D,
   estimateResidue,
   gaussGreenVerify,
+  hessian2D,
   integrate1D,
   isInsideEllipse,
   polygonalLength,
@@ -58,7 +59,11 @@ export function compileComplexSceneFn(
     for (const p of poles) {
       complexScope[p.id] = { re: p.re, im: p.im };
     }
-    return (z: Complex) => evalComplex(ast, { ...complexScope, z });
+    const evalScope: Record<string, Complex> = { ...complexScope, z: { re: 0, im: 0 } };
+    return (z: Complex) => {
+      evalScope.z = z;
+      return evalComplex(ast, evalScope);
+    };
   }
 
   if (poles.length > 0) {
@@ -296,6 +301,27 @@ export function evaluateSceneMeasures(scene: SceneSpec): ComputedMeasure[] {
           if (fn && aFn && bFn) {
             const val = integrate1D((x) => fn({ x }), aFn({}), bFn({}), 300);
             results.push({ label: m.label, value: val.toFixed(4) });
+            continue;
+          }
+        }
+      }
+
+      if (fnName === 'hessianDet' || fnName === 'hessianFxx' || fnName === 'hessianClass') {
+        const parts = arg.split(',').map((s) => s.trim());
+        const surf = scene.objects.find((o) => o.kind === 'surface' && o.id === parts[0]);
+        if (surf && surf.kind === 'surface' && parts.length >= 3) {
+          const fn = compileRealExpr(surf.expr, scope);
+          const xFn = compileRealExpr(parts[1], scope);
+          const yFn = compileRealExpr(parts[2], scope);
+          if (fn && xFn && yFn) {
+            const res = hessian2D((x, y) => fn({ x, y }), xFn({}), yFn({}));
+            if (fnName === 'hessianDet') {
+              results.push({ label: m.label, value: res.det.toFixed(4) });
+            } else if (fnName === 'hessianFxx') {
+              results.push({ label: m.label, value: res.fxx.toFixed(4) });
+            } else {
+              results.push({ label: m.label, value: res.classification });
+            }
             continue;
           }
         }

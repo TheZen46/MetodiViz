@@ -439,3 +439,36 @@ export function upperSemicircleIntegralComplex(
   }
   return { re: sumRe, im: sumIm };
 }
+
+export interface Hessian2DResult {
+  fxx: number;
+  fxy: number;
+  fyy: number;
+  det: number;
+  trace: number;
+  classification: 'Minimo locale' | 'Massimo locale' | 'Punto di sella' | 'Caso dubbio';
+}
+
+export function hessian2D(
+  fn: (x: number, y: number) => number,
+  x: number,
+  y: number,
+  h = 1e-3
+): Hessian2DResult {
+  const f0 = fn(x, y);
+  const fxx = (fn(x + h, y) - 2 * f0 + fn(x - h, y)) / (h * h);
+  const fyy = (fn(x, y + h) - 2 * f0 + fn(x, y - h)) / (h * h);
+  const fxy =
+    (fn(x + h, y + h) - fn(x + h, y - h) - fn(x - h, y + h) + fn(x - h, y - h)) / (4 * h * h);
+  const det = fxx * fyy - fxy * fxy;
+  const trace = fxx + fyy;
+  let classification: Hessian2DResult['classification'] = 'Caso dubbio';
+  if (Math.abs(det) > 1e-4) {
+    if (det > 0) {
+      classification = fxx > 0 ? 'Minimo locale' : 'Massimo locale';
+    } else {
+      classification = 'Punto di sella';
+    }
+  }
+  return { fxx, fxy, fyy, det, trace, classification };
+}

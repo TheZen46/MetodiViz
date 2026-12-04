@@ -2,6 +2,17 @@
 
 Tutte le modifiche rilevanti al progetto vengono documentate in questo file.
 
+## 0.3.0 (2026-11-25)
+
+Superfici parametriche, curve di livello, laboratori da lavagna e persistenza locale.
+
+### Aggiunto
+- Nuovi tipi oggetto `parametric` (superfici parametriche 3D in `(u, v)` su `View3D`) e `levelset` (curve di livello 2D con algoritmo Marching Squares su `View2D`) supportati da DSL parser, serializzatore e schede visive.
+- Calcolo numerico della matrice Hessiana 2D (`hessian2D` e misure `hessianDet`, `hessianFxx`, `hessianClass`).
+- Cinque laboratori da lavagna (`L1`..`L5`) su controesempio di differenziabilità, criterio di Sylvester, moltiplicatori di Lagrange, toro parametrico e Jacobiano polare, più 3 nuovi preset nella Sandbox.
+- Ricerca e filtri per docente o stato nell'indice, salvataggio locale delle dimostrazioni ripassate (`localStorage`) e libreria personale `Le mie scene salvate` nella Sandbox.
+- Script di avvio `avvia.sh` per macOS/Linux e separazione dei chunk di build (`react`, `three`, `katex`, `mathlive`) in `vite.config.ts`.
+
 ## 0.2.0 (2026-11-25)
 
 Copertura completa di tutte le 18 dimostrazioni del corso e revisione UI/UX.

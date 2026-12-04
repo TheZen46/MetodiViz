@@ -83,4 +83,46 @@ pole z_3: (2.7, 0.8) color #f59e0b
 measure "Integrale sul contorno C" = contourIntegral(C)
 measure "2 pi i * Somma Residui" = residuesSum(C)`,
   },
+  {
+    id: 'torus-parametric-3d',
+    title: 'Toro Parametrico 3D',
+    subtitle: 'Superficie parametrica in (u, v) con raggi regolabili',
+    view: '3d',
+    dsl: `view: 3d
+range: x in [-2.8, 2.8], y in [-2.8, 2.8], z in [-1.5, 1.5]
+
+param R = 1.5 in [0.8, 2.2] step 0.1
+param r = 0.55 in [0.2, 1.0] step 0.05
+
+parametric T: ((R + r\\cos(v))\\cos(u), (R + r\\cos(v))\\sin(u), r\\sin(v)) for u in [0, 2\\pi], v in [0, 2\\pi] color #38bdf8`,
+  },
+  {
+    id: 'lagrange-levelset-2d',
+    title: 'Curve di Livello e Vincolo 2D',
+    subtitle: 'Linee di livello f(x,y) = c con vincolo circolare',
+    view: '2d',
+    dsl: `view: 2d
+range: x in [-3.2, 3.2], y in [-2.8, 2.8]
+
+param R = 1.8 in [0.8, 2.4] step 0.1
+
+levelset L: x + y = [-3, -2, -1, 0, 1, 2, 3] color #38bdf8
+curve vincolo: (R\\cos(t), R\\sin(t)) for t in [0, 2\\pi] color #e5a93c`,
+  },
+  {
+    id: 'hessian-saddle-3d',
+    title: 'Sella vs Minimo (Hessiana)',
+    subtitle: 'Classifica il punto critico (0,0) variando a',
+    view: '3d',
+    dsl: `view: 3d
+range: x in [-2, 2], y in [-2, 2], z in [-3, 4]
+
+param a = 1 in [-1.5, 1.5] step 0.1
+
+surface f: z = a x^2 + y^2 color #38bdf8
+point O: (0, 0, 0) color #e5a93c
+
+measure "det H(0,0)" = hessianDet(f, 0, 0)
+measure "Classificazione" = hessianClass(f, 0, 0)`,
+  },
 ];

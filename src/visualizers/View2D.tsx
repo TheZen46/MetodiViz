@@ -3,6 +3,7 @@ import { buildParamScope, compileRealExpr } from '../engine/dsl/runtime';
 import {
   CurveObject,
   DomainObject,
+  LevelSetObject,
   PlotObject,
   PointObject,
   SceneSpec,
@@ -537,6 +538,78 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       }
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+
+    // Level sets (Marching Squares)
+    const levelSets = scene.objects.filter((o): o is LevelSetObject => o.kind === 'levelset' && o.visible);
+    for (const ls of levelSets) {
+      const fn = compileRealExpr(ls.expr, scope);
+      if (!fn) continue;
+      const nx = 64;
+      const ny = 64;
+      const dx = (cam.xMax - cam.xMin) / nx;
+      const dy = (cam.yMax - cam.yMin) / ny;
+      const grid: number[][] = [];
+      for (let iy = 0; iy <= ny; iy++) {
+        const row: number[] = [];
+        const y = cam.yMin + iy * dy;
+        for (let ix = 0; ix <= nx; ix++) {
+          const x = cam.xMin + ix * dx;
+          row.push(fn({ x, y }));
+        }
+        grid.push(row);
+      }
+
+      const interp = (p1x: number, p1y: number, v1: number, p2x: number, p2y: number, v2: number, c: number) => {
+        const denom = v2 - v1;
+        const t = Math.abs(denom) < 1e-9 ? 0.5 : (c - v1) / denom;
+        return { x: p1x + t * (p2x - p1x), y: p1y + t * (p2y - p1y) };
+      };
+
+      ls.levels.forEach((cVal, lIdx) => {
+        ctx.strokeStyle = ls.color;
+        ctx.lineWidth = lIdx === 0 ? 2.2 : 1.7;
+        ctx.beginPath();
+        let labelPos: { x: number; y: number } | null = null;
+
+        for (let iy = 0; iy < ny; iy++) {
+          const y0 = cam.yMin + iy * dy;
+          const y1 = y0 + dy;
+          for (let ix = 0; ix < nx; ix++) {
+            const x0 = cam.xMin + ix * dx;
+            const x1 = x0 + dx;
+            const v00 = grid[iy][ix];
+            const v10 = grid[iy][ix + 1];
+            const v11 = grid[iy + 1][ix + 1];
+            const v01 = grid[iy + 1][ix];
+            if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v11) || !Number.isFinite(v01)) {
+              continue;
+            }
+            const pts: Array<{ x: number; y: number }> = [];
+            if ((v00 - cVal) * (v10 - cVal) <= 0 && v00 !== v10) pts.push(interp(x0, y0, v00, x1, y0, v10, cVal));
+            if ((v10 - cVal) * (v11 - cVal) <= 0 && v10 !== v11) pts.push(interp(x1, y0, v10, x1, y1, v11, cVal));
+            if ((v11 - cVal) * (v01 - cVal) <= 0 && v11 !== v01) pts.push(interp(x1, y1, v11, x0, y1, v01, cVal));
+            if ((v01 - cVal) * (v00 - cVal) <= 0 && v01 !== v00) pts.push(interp(x0, y1, v01, x0, y0, v00, cVal));
+
+            if (pts.length >= 2) {
+              ctx.moveTo(toScreenX(pts[0].x), toScreenY(pts[0].y));
+              ctx.lineTo(toScreenX(pts[1].x), toScreenY(pts[1].y));
+              if (!labelPos && ix > 4 && iy > 4) labelPos = pts[0];
+            }
+            if (pts.length === 4) {
+              ctx.moveTo(toScreenX(pts[2].x), toScreenY(pts[2].y));
+              ctx.lineTo(toScreenX(pts[3].x), toScreenY(pts[3].y));
+            }
+          }
+        }
+        ctx.stroke();
+
+        if (labelPos) {
+          ctx.fillStyle = ls.color;
+          ctx.font = 'bold 11px system-ui, sans-serif';
+          ctx.fillText(`c=${cVal}`, toScreenX(labelPos.x) + 4, toScreenY(labelPos.y) - 4);
+        }
+      });
     }
 
     // 2D Curves

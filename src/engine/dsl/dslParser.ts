@@ -163,6 +163,88 @@ export function parseDsl(source: string): DslParseResult {
       continue;
     }
 
+    // parametric id: (x(u,v), y(u,v), z(u,v)) for u in [a, b], v in [c, d] (wireframe)? (color #hex)?
+    if (/^parametric\s+/.test(rawLine)) {
+      const m = rawLine.match(
+        /^parametric\s+([a-zA-Z0-9_]+)\s*:\s*\((.+)\)\s+for\s+u\s+in\s+\[\s*([^,]+)\s*,\s*([^\]]+)\s*\]\s*,\s*v\s+in\s+\[\s*([^,]+)\s*,\s*([^\]]+)\s*\](.*)$/
+      );
+      if (!m) {
+        errors.push({
+          line: lineNo,
+          message:
+            'Sintassi attesa: parametric T: (\\cos(u), \\sin(u), v) for u in [0, 2\\pi], v in [-1, 1]',
+        });
+        continue;
+      }
+      const comps = splitTopLevelCommas(m[2]);
+      if (comps.length !== 3) {
+        errors.push({
+          line: lineNo,
+          message: 'Una superficie parametrica richiede 3 componenti (x(u,v), y(u,v), z(u,v))',
+        });
+        continue;
+      }
+      const { clean, color } = extractColor(m[7] ?? '', nextColor());
+      const wireframe = /\bwireframe\b/.test(clean);
+      for (const expr of comps) {
+        const chk = tryParseLatex(expr);
+        if (chk.error) {
+          errors.push({ line: lineNo, message: `Componente parametrica non valida: ${chk.error}` });
+        }
+      }
+      scene.objects.push({
+        kind: 'parametric',
+        id: m[1],
+        xExpr: comps[0],
+        yExpr: comps[1],
+        zExpr: comps[2],
+        uMin: m[3].trim(),
+        uMax: m[4].trim(),
+        vMin: m[5].trim(),
+        vMax: m[6].trim(),
+        color,
+        visible: true,
+        wireframe,
+      });
+      continue;
+    }
+
+    // levelset id: f(x, y) = [c1, c2, ...] (color #hex)?
+    if (/^levelset\s+/.test(rawLine)) {
+      const m = rawLine.match(/^levelset\s+([a-zA-Z0-9_]+)\s*:\s*(.+?)\s*=\s*(.+)$/);
+      if (!m) {
+        errors.push({
+          line: lineNo,
+          message: 'Sintassi attesa: levelset L: x^2 + y^2 = [1, 2, 3]',
+        });
+        continue;
+      }
+      const { clean, color } = extractColor(m[3], nextColor());
+      const exprRaw = m[2].trim();
+      const chk = tryParseLatex(exprRaw);
+      if (chk.error) {
+        errors.push({ line: lineNo, message: `Formula curve di livello non valida: ${chk.error}` });
+      }
+      const listMatch = clean.match(/^\[([^\]]+)\]$/);
+      const rawVals = listMatch ? splitTopLevelCommas(listMatch[1]) : [clean];
+      const levels = rawVals
+        .map(parseNumberOrLatex)
+        .filter((v): v is number => v !== null && Number.isFinite(v));
+      if (levels.length === 0) {
+        errors.push({ line: lineNo, message: 'Valori di livello non validi per levelset' });
+        continue;
+      }
+      scene.objects.push({
+        kind: 'levelset',
+        id: m[1],
+        expr: exprRaw,
+        levels,
+        color,
+        visible: true,
+      });
+      continue;
+    }
+
     // plot id: y = expr (dashed)? (color #hex)?
     if (/^plot\s+/.test(rawLine)) {
       const m = rawLine.match(/^plot\s+([a-zA-Z0-9_]+)\s*:\s*(.+)$/);

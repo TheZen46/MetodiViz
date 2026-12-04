@@ -35,6 +35,16 @@ export function serializeSceneToDsl(scene: SceneSpec): string {
             `surface ${obj.id}: z = ${obj.expr}${obj.wireframe ? ' wireframe' : ''} color ${obj.color}`
           );
           break;
+        case 'parametric':
+          lines.push(
+            `parametric ${obj.id}: (${obj.xExpr}, ${obj.yExpr}, ${obj.zExpr}) for u in [${obj.uMin}, ${obj.uMax}], v in [${obj.vMin}, ${obj.vMax}]${obj.wireframe ? ' wireframe' : ''} color ${obj.color}`
+          );
+          break;
+        case 'levelset':
+          lines.push(
+            `levelset ${obj.id}: ${obj.expr} = [${obj.levels.map(fmtNum).join(', ')}] color ${obj.color}`
+          );
+          break;
         case 'plot':
           lines.push(
             `plot ${obj.id}: y = ${obj.expr}${obj.dashed ? ' dashed' : ''} color ${obj.color}`
