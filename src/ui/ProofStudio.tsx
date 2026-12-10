@@ -6,6 +6,7 @@ import { EXAM_LABS } from '../proofs/labs';
 import { ProofDefinition } from '../proofs/types';
 import { KatexBlock } from './KatexBlock';
 import { SceneViewport } from './SceneViewport';
+import { useSplitWidth } from './useSplitWidth';
 
 interface ProofStudioProps {
   theme: 'dark' | 'light';
@@ -13,6 +14,7 @@ interface ProofStudioProps {
 }
 
 const STUDIED_KEY = 'metodiviz.studied.v1';
+const LAST_PROOF_KEY = 'metodiviz.lastProof.v1';
 
 const BLOCK_TITLES: Record<1 | 2 | 3 | 4, string> = {
   1: 'Blocco 1: Calcolo Differenziale ℝⁿ',
@@ -32,23 +34,40 @@ function loadStudiedIds(): string[] {
   }
 }
 
+function loadInitialProof(): ProofDefinition {
+  const fallback = ALL_PROOFS.find((p) => p.status === 'ready') ?? ALL_PROOFS[0];
+  try {
+    const id = localStorage.getItem(LAST_PROOF_KEY);
+    if (!id) return fallback;
+    const found =
+      ALL_PROOFS.find((p) => p.id === id) ?? EXAM_LABS.find((l) => l.id === id);
+    return found ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox }) => {
-  const firstReady = ALL_PROOFS.find((p) => p.status === 'ready') ?? ALL_PROOFS[0];
-  const [selectedProof, setSelectedProof] = useState<ProofDefinition>(firstReady);
+  const [selectedProof, setSelectedProof] = useState<ProofDefinition>(loadInitialProof);
   const [stepIdx, setStepIdx] = useState(0);
   const [oralMode, setOralMode] = useState(false);
   const [revealedUpTo, setRevealedUpTo] = useState(0);
-  const [liveScene, setLiveScene] = useState<SceneSpec>(firstReady.steps[0].scene);
+  const [liveScene, setLiveScene] = useState<SceneSpec>(() =>
+    structuredClone(selectedProof.steps[0].scene)
+  );
   const [indexOpen, setIndexOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1160 : true
   );
   const [mobilePane, setMobilePane] = useState<'proof' | 'viz'>('proof');
 
-  const [studiedIds, setStudiedIds] = useState<string[]>(() => loadStudiedIds());
+  const [studiedIds, setStudiedIds] = useState<string[]>(loadStudiedIds);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'Pinamonti' | 'Benini' | 'todo'>('all');
 
   const indexTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const stepRefs = useRef<Array<HTMLElement | null>>([]);
+  const didMountStepScroll = useRef(false);
+  const { splitWidth, isResizing, onPointerDown, onKeyDown, onDoubleClick } = useSplitWidth();
 
   useEffect(() => {
     try {
@@ -57,6 +76,14 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
       // Ignore storage quota errors
     }
   }, [studiedIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAST_PROOF_KEY, selectedProof.id);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [selectedProof.id]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1160px)');
@@ -70,6 +97,16 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
   useEffect(() => {
     const step = selectedProof.steps[stepIdx] ?? selectedProof.steps[0];
     setLiveScene(structuredClone(step.scene));
+
+    if (!didMountStepScroll.current) {
+      didMountStepScroll.current = true;
+      return;
+    }
+    const target = stepRefs.current[stepIdx];
+    if (target) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+    }
   }, [selectedProof, stepIdx]);
 
   useEffect(() => {
@@ -85,7 +122,8 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
-          target.tagName === 'MATH-FIELD')
+          target.tagName === 'MATH-FIELD' ||
+          target.getAttribute('role') === 'separator')
       ) {
         return;
       }
@@ -133,10 +171,14 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
   const filteredProofs = useMemo(() => ALL_PROOFS.filter(matchesFilter), [searchQuery, filterMode, studiedIds]);
   const filteredLabs = useMemo(() => EXAM_LABS.filter(matchesFilter), [searchQuery, filterMode, studiedIds]);
   const studiedCount = ALL_PROOFS.filter((p) => studiedIds.includes(p.id)).length;
+  const studiedPct = Math.round((studiedCount / Math.max(1, ALL_PROOFS.length)) * 100);
   const isCurrentStudied = studiedIds.includes(selectedProof.id);
 
   return (
-    <div className="workspace-body">
+    <div
+      className="workspace-body"
+      style={{ '--split-left-width': `${splitWidth}px` } as React.CSSProperties}
+    >
       <div className="mobile-pane-switch" role="group" aria-label="Pannello attivo su schermo piccolo">
         <button
           type="button"
@@ -172,10 +214,13 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
         className={`sidebar ${indexOpen ? '' : 'collapsed'}`}
       >
         <div className="sidebar-header">
-          <div>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <h2 className="sidebar-title">Indice del corso</h2>
             <div className="sidebar-progress">
-              Ripassate: {studiedCount} / {ALL_PROOFS.length}
+              Ripassate: {studiedCount} / {ALL_PROOFS.length} ({studiedPct}%)
+            </div>
+            <div className="progress-track" aria-hidden="true">
+              <div className="progress-fill" style={{ width: `${studiedPct}%` }} />
             </div>
           </div>
           <button
@@ -375,7 +420,13 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
             const isHidden = oralMode && idx > revealedUpTo;
             const isActive = idx === stepIdx;
             return (
-              <article key={st.title} className={`step-card ${isActive ? 'active' : ''}`}>
+              <article
+                key={st.title}
+                ref={(el) => {
+                  stepRefs.current[idx] = el;
+                }}
+                className={`step-card ${isActive ? 'active' : ''}`}
+              >
                 <button
                   type="button"
                   className="step-card-trigger"
@@ -452,12 +503,30 @@ export const ProofStudio: React.FC<ProofStudioProps> = ({ theme, onOpenInSandbox
         </div>
       </section>
 
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Ridimensiona pannelli"
+        aria-valuemin={300}
+        aria-valuemax={640}
+        aria-valuenow={splitWidth}
+        tabIndex={0}
+        className={`split-resizer ${isResizing ? 'resizing' : ''}`}
+        onPointerDown={onPointerDown}
+        onKeyDown={onKeyDown}
+        onDoubleClick={onDoubleClick}
+        title="Trascina per ridimensionare (doppio clic per ripristinare)"
+      />
+
       <div className={`split-right ${mobilePane === 'proof' ? 'mobile-hidden' : ''}`}>
         <SceneViewport
           scene={liveScene}
           theme={theme}
           onSceneChange={setLiveScene}
-          allowAddObjects
+          allowAddObjects={false}
+          onResetScene={() =>
+            setLiveScene(structuredClone((selectedProof.steps[stepIdx] ?? selectedProof.steps[0]).scene))
+          }
         />
       </div>
     </div>

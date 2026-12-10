@@ -20,6 +20,7 @@ import {
   cSqrt,
   cSub,
   cTan,
+  cTanh,
 } from './complex';
 
 function lookupReal(scope: Record<string, number>, name: string): number {
@@ -113,6 +114,10 @@ export function evalReal(node: ExprNode, scope: Record<string, number>): number 
         case 'ln':
         case 'log':
           return Math.log(x);
+        case 'log10':
+          return Math.log10(x);
+        case 'atan2':
+          return args.length >= 2 ? Math.atan2(args[0], args[1]) : Number.NaN;
         case 'sqrt':
           return Math.sqrt(x);
         case 'abs':
@@ -203,6 +208,8 @@ export function evalComplex(node: ExprNode, scope: Record<string, Complex>): Com
           return cCos(z);
         case 'tan':
           return cTan(z);
+        case 'tanh':
+          return cTanh(z);
         case 'sinh':
           return cSinh(z);
         case 'cosh':

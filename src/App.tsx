@@ -2,20 +2,55 @@ import React, { useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
 import { parseDsl } from './engine/dsl/dslParser';
 import { DSL_PRESETS } from './engine/dsl/presets';
+import { decodeSceneFromHash } from './engine/dsl/shareUrl';
 import { SceneSpec } from './engine/dsl/types';
 import { DslGuideModal } from './ui/DslGuideModal';
 import { ProofStudio } from './ui/ProofStudio';
 import { SandboxWorkspace } from './ui/SandboxWorkspace';
 
+const THEME_STORAGE_KEY = 'metodiviz.theme.v1';
+
+function loadSavedTheme(): 'dark' | 'light' {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'dark';
+}
+
+function loadInitialSceneFromUrl(): { mode: 'proofs' | 'sandbox'; scene: SceneSpec } {
+  const fallback = parseDsl(DSL_PRESETS[0].dsl).scene;
+  try {
+    const decoded = decodeSceneFromHash(window.location.hash);
+    if (decoded) {
+      const parsed = parseDsl(decoded);
+      if (parsed.errors.length === 0) {
+        return { mode: 'sandbox', scene: parsed.scene };
+      }
+    }
+  } catch {
+    // Ignore invalid hash
+  }
+  return { mode: 'proofs', scene: fallback };
+}
+
 export const App: React.FC = () => {
-  const [mode, setMode] = useState<'proofs' | 'sandbox'>('proofs');
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [initial] = useState(loadInitialSceneFromUrl);
+  const [mode, setMode] = useState<'proofs' | 'sandbox'>(initial.mode);
+  const [theme, setTheme] = useState<'dark' | 'light'>(loadSavedTheme);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [sandboxScene, setSandboxScene] = useState<SceneSpec>(() => parseDsl(DSL_PRESETS[0].dsl).scene);
+  const [sandboxScene, setSandboxScene] = useState<SceneSpec>(initial.scene);
   const [sandboxKey, setSandboxKey] = useState(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota errors
+    }
   }, [theme]);
 
   const handleOpenInSandbox = (scene: SceneSpec) => {

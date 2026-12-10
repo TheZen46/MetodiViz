@@ -10,6 +10,14 @@ import {
   SceneSpec,
   SurfaceObject,
 } from '../engine/dsl/types';
+import {
+  SurfaceColorMode,
+  adaptPlotColor,
+  extractLevelSegments2D,
+  sampleHeightColor,
+  sampleNeutralColor,
+  sampleSolidShadedColor,
+} from '../engine/math/colorPalettes';
 import { curvePointAndTangent, partialDerivatives2D, polygonalVertices } from '../engine/math/numerics';
 
 interface View3DProps {
@@ -27,6 +35,50 @@ interface ProbeInfo3D {
   fx?: number;
   fy?: number;
   sourceLabel: string;
+}
+
+interface SampledCartesianGrid {
+  grid: number[][];
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
+const COLOR_MODE_3D_KEY = 'metodiviz.3dColorMode.v1';
+
+function loadSaved3DColorMode(): SurfaceColorMode {
+  try {
+    const raw = window.localStorage.getItem(COLOR_MODE_3D_KEY);
+    if (raw === 'height' || raw === 'solid' || raw === 'neutral') return raw;
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'height';
+}
+
+function disposeGroupChildren(group: THREE.Group | null) {
+  if (!group) return;
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((obj) => {
+      const meshLike = obj as THREE.Mesh;
+      if (meshLike.geometry) meshLike.geometry.dispose();
+      const mat = meshLike.material;
+      if (Array.isArray(mat)) {
+        mat.forEach((m) => {
+          const spriteMat = m as THREE.SpriteMaterial;
+          if (spriteMat.map) spriteMat.map.dispose();
+          m.dispose();
+        });
+      } else if (mat) {
+        const spriteMat = mat as THREE.SpriteMaterial;
+        if (spriteMat.map) spriteMat.map.dispose();
+        mat.dispose();
+      }
+    });
+  }
 }
 
 function makeTextSprite(text: string, color: string): THREE.Sprite {
@@ -48,12 +100,15 @@ function makeTextSprite(text: string, color: string): THREE.Sprite {
   return sprite;
 }
 
-function heightColor(t: number): [number, number, number] {
-  const clamped = Math.max(0, Math.min(1, t));
-  // Cool blue -> cyan -> emerald -> amber -> rose
-  const c = new THREE.Color();
-  c.setHSL((1 - clamped) * 0.62, 0.82, 0.54);
-  return [c.r, c.g, c.b];
+function pickSurfaceColor(
+  mode: SurfaceColorMode,
+  hex: string,
+  normZ: number,
+  theme: 'dark' | 'light'
+): [number, number, number] {
+  if (mode === 'solid') return sampleSolidShadedColor(hex, normZ, theme);
+  if (mode === 'neutral') return sampleNeutralColor(normZ, theme);
+  return sampleHeightColor(normZ, theme);
 }
 
 function buildIndexedMesh(
@@ -93,11 +148,14 @@ function buildIndexedMesh(
 export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const threeSceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const staticGroupRef = useRef<THREE.Group | null>(null);
   const dynamicGroupRef = useRef<THREE.Group | null>(null);
   const tangentGroupRef = useRef<THREE.Group | null>(null);
-  const sectionMeshRef = useRef<THREE.Mesh | null>(null);
+  const sectionGroupRef = useRef<THREE.Group | null>(null);
+  const cartesianGridsRef = useRef<SampledCartesianGrid[]>([]);
   const surfaceMeshesRef = useRef<
     Array<{ mesh: THREE.Mesh; id: string; fn?: (x: number, y: number) => number }>
   >([]);
@@ -105,8 +163,9 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
 
   const [tool, setTool] = useState<Tool3D>('orbit');
   const [wireframe, setWireframe] = useState(false);
+  const [colorMode, setColorMode] = useState<SurfaceColorMode>(loadSaved3DColorMode);
   const [showSection, setShowSection] = useState(false);
-  const [sectionZ, setSectionZ] = useState(0);
+  const [sectionZ, setSectionZ] = useState(() => 0.5 * (scene.range.z[0] + scene.range.z[1]));
   const [webglError, setWebglError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeInfo3D | null>(null);
   const [tangentInfo, setTangentInfo] = useState<{
@@ -123,6 +182,27 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   onAddPointRef.current = onAddPoint;
 
   const scope = useMemo(() => buildParamScope(scene), [scene]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLOR_MODE_3D_KEY, colorMode);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [colorMode]);
+
+  const sceneIdentityKey = `${scene.view}|${scene.range.x.join(',')}|${scene.range.y.join(',')}|${scene.range.z.join(',')}|${scene.objects.map((o) => o.id).join(',')}`;
+  useEffect(() => {
+    setTangentInfo(null);
+    setProbe(null);
+    setSectionZ((prev) => {
+      const [zMin, zMax] = scene.range.z;
+      if (prev < zMin || prev > zMax) {
+        return Number((0.5 * (zMin + zMax)).toFixed(2));
+      }
+      return prev;
+    });
+  }, [sceneIdentityKey, scene.range.z]);
 
   // Initialize Three.js scene once
   useEffect(() => {
@@ -143,6 +223,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     rendererRef.current = renderer;
 
     const threeScene = new THREE.Scene();
+    threeSceneRef.current = threeScene;
     const camera = new THREE.PerspectiveCamera(
       45,
       (container.clientWidth || 640) / (container.clientHeight || 480),
@@ -163,57 +244,19 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     const amb = new THREE.AmbientLight(0xffffff, 0.72);
     const dir1 = new THREE.DirectionalLight(0xffffff, 0.85);
     dir1.position.set(6, -6, 10);
-    const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    const dir2 = new THREE.DirectionalLight(0x93c5fd, 0.42);
     dir2.position.set(-6, 6, -4);
     threeScene.add(amb, dir1, dir2);
 
-    // Base grid in XY plane (Z-up)
-    const grid = new THREE.GridHelper(10, 10, 0x475569, 0x334155);
-    grid.rotation.x = Math.PI / 2;
-    (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.35;
-    threeScene.add(grid);
-
-    // Axes lines
-    const axisLen = 4.2;
-    const makeAxis = (to: THREE.Vector3, hex: number) => {
-      const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), to]);
-      const mat = new THREE.LineBasicMaterial({ color: hex });
-      return new THREE.Line(geo, mat);
-    };
-    threeScene.add(
-      makeAxis(new THREE.Vector3(axisLen, 0, 0), 0xf87171),
-      makeAxis(new THREE.Vector3(0, axisLen, 0), 0x4ade80),
-      makeAxis(new THREE.Vector3(0, 0, axisLen), 0x60a5fa)
-    );
-
-    const lblX = makeTextSprite('X', '#f87171');
-    lblX.position.set(axisLen + 0.35, 0, 0);
-    const lblY = makeTextSprite('Y', '#4ade80');
-    lblY.position.set(0, axisLen + 0.35, 0);
-    const lblZ = makeTextSprite('Z', '#60a5fa');
-    lblZ.position.set(0, 0, axisLen + 0.35);
-    threeScene.add(lblX, lblY, lblZ);
-
+    const staticGroup = new THREE.Group();
     const dynamicGroup = new THREE.Group();
     const tangentGroup = new THREE.Group();
-    threeScene.add(dynamicGroup, tangentGroup);
+    const sectionGroup = new THREE.Group();
+    threeScene.add(staticGroup, dynamicGroup, tangentGroup, sectionGroup);
+    staticGroupRef.current = staticGroup;
     dynamicGroupRef.current = dynamicGroup;
     tangentGroupRef.current = tangentGroup;
-
-    // Section plane z = c
-    const secGeo = new THREE.PlaneGeometry(8, 8);
-    const secMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const secMesh = new THREE.Mesh(secGeo, secMat);
-    secMesh.visible = false;
-    threeScene.add(secMesh);
-    sectionMeshRef.current = secMesh;
+    sectionGroupRef.current = sectionGroup;
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -289,7 +332,6 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           const p = hits[0].point;
           onAddPointRef.current?.(p.x, p.y, p.z);
         } else {
-          // Intersect z=0 plane
           const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
           const target = new THREE.Vector3();
           if (raycaster.ray.intersectPlane(plane, target)) {
@@ -326,6 +368,10 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      disposeGroupChildren(staticGroup);
+      disposeGroupChildren(dynamicGroup);
+      disposeGroupChildren(tangentGroup);
+      disposeGroupChildren(sectionGroup);
       controls.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === container) {
@@ -334,45 +380,64 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     };
   }, []);
 
-  // Update background on theme change
+  // Update background, grid and axes on theme change
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer) return;
-    renderer.setClearColor(theme === 'dark' ? 0x121417 : 0xf5f2eb, 1);
+    const staticGroup = staticGroupRef.current;
+    if (renderer) {
+      renderer.setClearColor(theme === 'dark' ? 0x121417 : 0xf5f2eb, 1);
+    }
+    if (!staticGroup) return;
+
+    disposeGroupChildren(staticGroup);
+
+    const gridColor1 = theme === 'dark' ? 0x475569 : 0x64748b;
+    const gridColor2 = theme === 'dark' ? 0x334155 : 0x94a3b8;
+    const grid = new THREE.GridHelper(10, 10, gridColor1, gridColor2);
+    grid.rotation.x = Math.PI / 2;
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = theme === 'dark' ? 0.38 : 0.36;
+    staticGroup.add(grid);
+
+    const axisLen = 4.2;
+    const makeAxis = (to: THREE.Vector3, hex: number) => {
+      const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), to]);
+      const mat = new THREE.LineBasicMaterial({ color: hex });
+      return new THREE.Line(geo, mat);
+    };
+    const xHex = theme === 'dark' ? 0xf87171 : 0xb91c1c;
+    const yHex = theme === 'dark' ? 0x4ade80 : 0x15803d;
+    const zHex = theme === 'dark' ? 0x60a5fa : 0x1d4ed8;
+    staticGroup.add(
+      makeAxis(new THREE.Vector3(axisLen, 0, 0), xHex),
+      makeAxis(new THREE.Vector3(0, axisLen, 0), yHex),
+      makeAxis(new THREE.Vector3(0, 0, axisLen), zHex)
+    );
+
+    const lblX = makeTextSprite('X', theme === 'dark' ? '#f87171' : '#b91c1c');
+    lblX.position.set(axisLen + 0.35, 0, 0);
+    const lblY = makeTextSprite('Y', theme === 'dark' ? '#4ade80' : '#15803d');
+    lblY.position.set(0, axisLen + 0.35, 0);
+    const lblZ = makeTextSprite('Z', theme === 'dark' ? '#60a5fa' : '#1d4ed8');
+    lblZ.position.set(0, 0, axisLen + 0.35);
+    staticGroup.add(lblX, lblY, lblZ);
   }, [theme]);
 
-  // Update section plane
-  useEffect(() => {
-    const sec = sectionMeshRef.current;
-    if (!sec) return;
-    sec.visible = showSection;
-    sec.position.z = sectionZ;
-  }, [showSection, sectionZ]);
-
-  // Rebuild dynamic mathematical objects whenever scene/scope/wireframe changes
+  // Rebuild dynamic mathematical objects whenever scene/scope/wireframe/colorMode/theme changes
   useEffect(() => {
     const group = dynamicGroupRef.current;
     if (!group) return;
 
-    // Dispose previous objects cleanly
-    while (group.children.length > 0) {
-      const child = group.children[0];
-      group.remove(child);
-      child.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        const mat = (obj as THREE.Mesh).material;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else if (mat) mat.dispose();
-      });
-    }
+    disposeGroupChildren(group);
     surfaceMeshesRef.current = [];
     curveLinesRef.current = [];
+    cartesianGridsRef.current = [];
 
     const [xMin, xMax] = scene.range.x;
     const [yMin, yMax] = scene.range.y;
     const [zMin, zMax] = scene.range.z;
 
-    // Surfaces
+    // Surfaces z = f(x, y)
     const surfaces = scene.objects.filter((o): o is SurfaceObject => o.kind === 'surface' && o.visible);
     for (const surf of surfaces) {
       const compiled = compileRealExpr(surf.expr, scope);
@@ -382,27 +447,36 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       const segs = 60;
       const positions: number[] = [];
       const colors: number[] = [];
+      const grid: number[][] = [];
 
       for (let iy = 0; iy <= segs; iy++) {
         const y = yMin + ((yMax - yMin) * iy) / segs;
+        const row: number[] = [];
         for (let ix = 0; ix <= segs; ix++) {
           const x = xMin + ((xMax - xMin) * ix) / segs;
           let z = fn(x, y);
-          if (!Number.isFinite(z)) z = 0;
-          z = Math.max(zMin * 2, Math.min(zMax * 2, z));
+          if (!Number.isFinite(z)) {
+            row.push(Number.NaN);
+            z = 0;
+          } else {
+            z = Math.max(zMin * 2, Math.min(zMax * 2, z));
+            row.push(z);
+          }
           positions.push(x, y, z);
           const normZ = (z - zMin) / Math.max(1e-6, zMax - zMin);
-          const [r, g, b] = heightColor(normZ);
+          const [r, g, b] = pickSurfaceColor(colorMode, surf.color, normZ, theme);
           colors.push(r, g, b);
         }
+        grid.push(row);
       }
 
+      cartesianGridsRef.current.push({ grid, xMin, xMax, yMin, yMax });
       const mesh = buildIndexedMesh(positions, colors, segs, segs, Boolean(surf.wireframe || wireframe));
       group.add(mesh);
       surfaceMeshesRef.current.push({ mesh, id: surf.id, fn });
     }
 
-    // Parametric Surfaces Σ(u, v)
+    // Parametric Surfaces Sigma(u, v)
     const paramSurfaces = scene.objects.filter(
       (o): o is ParametricSurfaceObject => o.kind === 'parametric' && o.visible
     );
@@ -437,7 +511,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           const pz = Number.isFinite(z) ? z : 0;
           positions.push(px, py, pz);
           const normZ = (pz - zMin) / Math.max(1e-6, zMax - zMin);
-          const [r, g, b] = heightColor(normZ);
+          const [r, g, b] = pickSurfaceColor(colorMode, pSurf.color, normZ, theme);
           colors.push(r, g, b);
         }
       }
@@ -482,7 +556,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       }
       if (pts.length >= 2) {
         const geo = new THREE.BufferGeometry().setFromPoints(pts);
-        const mat = new THREE.LineBasicMaterial({ color: cObj.color, linewidth: 2 });
+        const mat = new THREE.LineBasicMaterial({ color: adaptPlotColor(cObj.color, theme), linewidth: 2 });
         const line = new THREE.Line(geo, mat);
         group.add(line);
         curveLinesRef.current.push({ line, id: cObj.id });
@@ -496,11 +570,19 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           const dir = new THREE.Vector3(tangent.x, tangent.y, tangent.z);
           const len = dir.length();
           if (len > 1e-6) {
-            const arrow = new THREE.ArrowHelper(dir.clone().normalize(), origin, Math.min(1.6, len), 0x34d399, 0.2, 0.1);
+            const tangentHex = theme === 'dark' ? 0x34d399 : 0x15803d;
+            const arrow = new THREE.ArrowHelper(
+              dir.clone().normalize(),
+              origin,
+              Math.min(1.6, len),
+              tangentHex,
+              0.2,
+              0.1
+            );
             group.add(arrow);
             const dot = new THREE.Mesh(
               new THREE.SphereGeometry(0.08, 16, 16),
-              new THREE.MeshBasicMaterial({ color: 0x34d399 })
+              new THREE.MeshBasicMaterial({ color: tangentHex })
             );
             dot.position.copy(origin);
             group.add(dot);
@@ -518,12 +600,13 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       const N = Math.max(1, Math.min(200, Math.round(segFn({}))));
       const verts = polygonalVertices(target.fx, target.fy, target.fz, target.a, target.b, N);
       const pts = verts.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+      const polyColor = adaptPlotColor(pObj.color, theme);
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = new THREE.LineBasicMaterial({ color: pObj.color });
+      const mat = new THREE.LineBasicMaterial({ color: polyColor });
       group.add(new THREE.Line(geo, mat));
 
       const sphereGeo = new THREE.SphereGeometry(0.055, 12, 12);
-      const sphereMat = new THREE.MeshBasicMaterial({ color: pObj.color });
+      const sphereMat = new THREE.MeshBasicMaterial({ color: polyColor });
       for (const p of pts) {
         const m = new THREE.Mesh(sphereGeo, sphereMat);
         m.position.copy(p);
@@ -534,34 +617,73 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     // Points
     const points = scene.objects.filter((o): o is PointObject => o.kind === 'point' && o.visible);
     for (const pt of points) {
+      const ptColor = adaptPlotColor(pt.color, theme);
       const mesh = new THREE.Mesh(
         new THREE.SphereGeometry(0.09, 16, 16),
-        new THREE.MeshBasicMaterial({ color: pt.color })
+        new THREE.MeshBasicMaterial({ color: ptColor })
       );
       mesh.position.set(pt.x, pt.y, pt.z ?? 0);
       group.add(mesh);
       if (pt.label) {
-        const lbl = makeTextSprite(pt.label, pt.color);
+        const lbl = makeTextSprite(pt.label, ptColor);
         lbl.position.set(pt.x, pt.y, (pt.z ?? 0) + 0.25);
         group.add(lbl);
       }
     }
-  }, [scene, scope, wireframe]);
+  }, [scene, scope, wireframe, colorMode, theme]);
+
+  // Update section plane z = c and extract 3D intersection curves
+  useEffect(() => {
+    const secGroup = sectionGroupRef.current;
+    if (!secGroup) return;
+    disposeGroupChildren(secGroup);
+    if (!showSection) return;
+
+    const spanX = scene.range.x[1] - scene.range.x[0];
+    const spanY = scene.range.y[1] - scene.range.y[0];
+    const planeSize = Math.max(8, spanX, spanY);
+    const planeCx = 0.5 * (scene.range.x[0] + scene.range.x[1]);
+    const planeCy = 0.5 * (scene.range.y[0] + scene.range.y[1]);
+
+    const secGeo = new THREE.PlaneGeometry(planeSize, planeSize);
+    const secMat = new THREE.MeshBasicMaterial({
+      color: theme === 'dark' ? 0x38bdf8 : 0x0284c7,
+      transparent: true,
+      opacity: theme === 'dark' ? 0.2 : 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const secMesh = new THREE.Mesh(secGeo, secMat);
+    secMesh.position.set(planeCx, planeCy, sectionZ);
+    secGroup.add(secMesh);
+
+    const curveColor = theme === 'dark' ? 0xe5a93c : 0x9a4d08;
+    for (const entry of cartesianGridsRef.current) {
+      const segs = extractLevelSegments2D(
+        entry.grid,
+        entry.xMin,
+        entry.xMax,
+        entry.yMin,
+        entry.yMax,
+        sectionZ
+      );
+      if (segs.length === 0) continue;
+      const verts: number[] = [];
+      for (const s of segs) {
+        verts.push(s.x1, s.y1, sectionZ + 0.002, s.x2, s.y2, sectionZ + 0.002);
+      }
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      const lineMat = new THREE.LineBasicMaterial({ color: curveColor });
+      secGroup.add(new THREE.LineSegments(lineGeo, lineMat));
+    }
+  }, [showSection, sectionZ, scene, scope, theme, wireframe, colorMode]);
 
   // Render Tangent Plane overlay when tangentInfo changes
   useEffect(() => {
     const tGroup = tangentGroupRef.current;
     if (!tGroup) return;
-    while (tGroup.children.length > 0) {
-      const child = tGroup.children[0];
-      tGroup.remove(child);
-      child.traverse((obj) => {
-        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        const mat = (obj as THREE.Mesh).material;
-        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-        else if (mat) mat.dispose();
-      });
-    }
+    disposeGroupChildren(tGroup);
     if (!tangentInfo) return;
 
     const { x, y, z, fx, fy } = tangentInfo;
@@ -582,28 +704,35 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       corners[3],
     ]);
     planeGeo.computeVertexNormals();
+    const markerColor = theme === 'dark' ? 0xfacc15 : 0x9a4d08;
     const planeMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
+      color: markerColor,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.36,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     tGroup.add(new THREE.Mesh(planeGeo, planeMat));
 
-    // Point marker
     const dot = new THREE.Mesh(
       new THREE.SphereGeometry(0.08, 16, 16),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+      new THREE.MeshBasicMaterial({ color: markerColor })
     );
     dot.position.set(x, y, z);
     tGroup.add(dot);
 
-    // Normal arrow (-fx, -fy, 1)
     const normal = new THREE.Vector3(-fx, -fy, 1).normalize();
-    tGroup.add(new THREE.ArrowHelper(normal, new THREE.Vector3(x, y, z), 1.1, 0xf43f5e, 0.18, 0.09));
+    tGroup.add(
+      new THREE.ArrowHelper(
+        normal,
+        new THREE.Vector3(x, y, z),
+        1.1,
+        theme === 'dark' ? 0xf43f5e : 0xb91c1c,
+        0.18,
+        0.09
+      )
+    );
 
-    // Gradient arrow in tangent direction projected on XY at z
     const grad = new THREE.Vector3(fx, fy, 0);
     if (grad.length() > 1e-4) {
       tGroup.add(
@@ -611,13 +740,13 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           grad.clone().normalize(),
           new THREE.Vector3(x, y, z),
           Math.min(1.3, grad.length()),
-          0x22c55e,
+          theme === 'dark' ? 0x22c55e : 0x15803d,
           0.18,
           0.09
         )
       );
     }
-  }, [tangentInfo]);
+  }, [tangentInfo, theme]);
 
   const setPresetCamera = (preset: '3d' | 'xy' | 'xz' | 'yz') => {
     const cam = cameraRef.current;
@@ -629,6 +758,19 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     else if (preset === 'xz') cam.position.set(0, -8.5, 0);
     else if (preset === 'yz') cam.position.set(8.5, 0, 0);
     ctrl.update();
+  };
+
+  const handleSavePng = () => {
+    const renderer = rendererRef.current;
+    const threeScene = threeSceneRef.current;
+    const camera = cameraRef.current;
+    if (!renderer || !threeScene || !camera) return;
+    renderer.render(threeScene, camera);
+    const dataUrl = renderer.domElement.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'metodiviz-3d.png';
+    a.click();
   };
 
   return (
@@ -702,12 +844,37 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
             </button>
           )}
         </div>
+
+        <div className="viz-tool-group" role="group" aria-label="Colorazione superfici 3D">
+          {(
+            [
+              ['height', 'Altezza'],
+              ['solid', 'Unico'],
+              ['neutral', 'Neutro'],
+            ] as const
+          ).map(([modeKey, label]) => (
+            <button
+              key={modeKey}
+              type="button"
+              className="viz-btn"
+              aria-pressed={colorMode === modeKey}
+              onClick={() => setColorMode(modeKey)}
+            >
+              {label}
+            </button>
+          ))}
+          {!webglError && (
+            <button type="button" className="viz-btn" onClick={handleSavePng}>
+              Salva PNG
+            </button>
+          )}
+        </div>
       </div>
 
       {showSection && (
         <div className="viz-subbar">
           <label htmlFor="section-z-slider">
-            Piano di sezione z = {sectionZ.toFixed(2)}
+            Piano di sezione z = {sectionZ.toFixed(2)} (con curva di livello estratta)
             <input
               id="section-z-slider"
               type="range"

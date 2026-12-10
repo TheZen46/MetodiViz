@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Pause, Play } from 'lucide-react';
 import { evaluateSceneMeasures } from '../engine/dsl/runtime';
 import { SceneSpec } from '../engine/dsl/types';
 import { View2D } from '../visualizers/View2D';
@@ -10,6 +11,7 @@ interface SceneViewportProps {
   theme: 'dark' | 'light';
   onSceneChange: (next: SceneSpec) => void;
   allowAddObjects?: boolean;
+  onResetScene?: () => void;
 }
 
 export const SceneViewport: React.FC<SceneViewportProps> = ({
@@ -17,10 +19,57 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
   theme,
   onSceneChange,
   allowAddObjects = true,
+  onResetScene,
 }) => {
   const measures = useMemo(() => evaluateSceneMeasures(scene), [scene]);
+  const [playingParam, setPlayingParam] = useState<string | null>(null);
+  const dirRef = useRef<Record<string, 1 | -1>>({});
+  const sceneRef = useRef(scene);
+  sceneRef.current = scene;
+  const onSceneChangeRef = useRef(onSceneChange);
+  onSceneChangeRef.current = onSceneChange;
+
+  useEffect(() => {
+    if (playingParam && !scene.params.some((p) => p.name === playingParam)) {
+      setPlayingParam(null);
+    }
+  }, [scene.params, playingParam]);
+
+  useEffect(() => {
+    setPlayingParam(null);
+  }, [scene.view]);
+
+  useEffect(() => {
+    if (!playingParam) return;
+    const id = window.setInterval(() => {
+      const curr = sceneRef.current;
+      const param = curr.params.find((p) => p.name === playingParam);
+      if (!param || param.max <= param.min) {
+        setPlayingParam(null);
+        return;
+      }
+      const step = param.step > 0 ? param.step : (param.max - param.min) / 80;
+      let dir = dirRef.current[playingParam] ?? 1;
+      let nextVal = param.value + dir * step;
+      if (nextVal >= param.max) {
+        nextVal = param.max;
+        dir = -1;
+      } else if (nextVal <= param.min) {
+        nextVal = param.min;
+        dir = 1;
+      }
+      dirRef.current[playingParam] = dir;
+      nextVal = Number(nextVal.toFixed(6));
+      onSceneChangeRef.current({
+        ...curr,
+        params: curr.params.map((p) => (p.name === playingParam ? { ...p, value: nextVal } : p)),
+      });
+    }, 55);
+    return () => window.clearInterval(id);
+  }, [playingParam]);
 
   const handleParamChange = (name: string, val: number) => {
+    if (playingParam === name) setPlayingParam(null);
     onSceneChange({
       ...scene,
       params: scene.params.map((p) => (p.name === name ? { ...p, value: val } : p)),
@@ -121,19 +170,36 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
         )}
       </div>
 
-      {(scene.params.length > 0 || measures.length > 0) && (
+      {(scene.params.length > 0 || measures.length > 0 || onResetScene) && (
         <div className="bottom-controls-dock">
           {scene.params.length > 0 && (
             <div className="sliders-row">
               {scene.params.map((p) => {
                 const sliderId = `param-slider-${p.name}`;
+                const isPlaying = playingParam === p.name;
                 return (
                   <div className="slider-chip" key={p.name}>
                     <div className="slider-chip-head">
                       <label htmlFor={sliderId}>{p.label ?? p.name}</label>
-                      <span className="slider-value">
-                        {Number.isInteger(p.step) ? p.value : p.value.toFixed(2)}
-                      </span>
+                      <div className="inline-row">
+                        <span className="slider-value">
+                          {Number.isInteger(p.step) ? p.value : p.value.toFixed(2)}
+                        </span>
+                        <button
+                          type="button"
+                          className="slider-play-btn"
+                          aria-pressed={isPlaying}
+                          aria-label={isPlaying ? `Ferma animazione ${p.label ?? p.name}` : `Anima ${p.label ?? p.name}`}
+                          title={isPlaying ? 'Pausa animazione' : 'Anima parametro'}
+                          onClick={() => setPlayingParam((curr) => (curr === p.name ? null : p.name))}
+                        >
+                          {isPlaying ? (
+                            <Pause size={12} aria-hidden="true" />
+                          ) : (
+                            <Play size={12} aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                     <input
                       id={sliderId}
@@ -159,6 +225,20 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
                 </div>
               ))}
             </div>
+          )}
+
+          {onResetScene && (
+            <button
+              type="button"
+              className="viz-btn"
+              onClick={() => {
+                setPlayingParam(null);
+                onResetScene();
+              }}
+              title="Ripristina i parametri e i punti iniziali del passaggio"
+            >
+              Ripristina
+            </button>
           )}
         </div>
       )}

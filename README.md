@@ -2,7 +2,7 @@
 
 Applicazione web locale per studiare le dimostrazioni del corso di Metodi Matematici attraverso grafici interattivi 3D, 2D e nel piano complesso. Funziona interamente nel browser, senza backend esterni.
 
-Il progetto è alla versione `0.3.0`: oltre a tutte le 18 dimostrazioni del corso, include 5 laboratori da lavagna (differenziabilità, Hessiana, Lagrange, superfici parametriche e Jacobiano polare), superfici parametriche 3D, curve di livello 2D, tracciamento locale dello studio e salvataggio delle scene nel browser.
+Il progetto è alla versione `0.4.0`: oltre a tutte le 18 dimostrazioni del corso e ai 5 laboratori da lavagna, offre palette calibrate WCAG per grafici 3D/2D/complessi, sezioni `z = c` con curva di intersezione estratta in 3D, animazione Play/Pause degli slider, pannelli ridimensionabili, condivisione tramite link `#scene=...` ed esportazione PNG.
 
 ## Stato delle dimostrazioni
 
@@ -25,9 +25,9 @@ La modalità Sandbox permette di costruire scene personali in due modi sincroniz
 
 Tutti e tre i visualizzatori rispondono direttamente al mouse senza scrivere codice:
 
-- Nella vista 3D puoi ruotare a 360 gradi, cambiare proiezione (`3D`, `XY`, `XZ`, `YZ`), attivare il wireframe, tagliare la superficie con un piano orizzontale `z = c`, leggere coordinate e gradiente al passaggio del mouse, posizionare punti e tracciare il piano tangente (con normale e gradiente) cliccando sulla superficie.
-- Nella vista 2D puoi fare pan e zoom sul cursore, trascinare punti sul piano, leggere rotore e divergenza dei campi vettoriali con la sonda e tracciare linee di flusso integrate con RK4 cliccando sul campo.
-- Nella vista del piano complesso puoi attivare il domain coloring, leggere `z` e `f(z)` con la sonda, aggiungere poli con un clic, trascinare i poli dentro o fuori dal contorno `C` e spostare o ridimensionare `C` vedendo cambiare in tempo reale integrale di contorno e somma dei residui.
+- Nella vista 3D puoi ruotare a 360 gradi, cambiare proiezione (`3D`, `XY`, `XZ`, `YZ`), attivare il wireframe, scegliere la modalità colore (`Altezza`, `Unico`, `Neutro`), tagliare la superficie con un piano orizzontale `z = c` vedendo la curva di intersezione estratta in 3D, esportare PNG, leggere coordinate e gradiente con la sonda, posizionare punti e tracciare il piano tangente (con normale e gradiente).
+- Nella vista 2D puoi fare pan e zoom sul cursore, attivare la scala `1:1` o la mappa rotore, trascinare punti sul piano, leggere funzioni, gradienti, rotore e divergenza con la sonda, tracciare linee di flusso RK4 ed esportare PNG.
+- Nella vista del piano complesso puoi alternare tra `Senza colori`, `Sfumato` e `Isolinee` (con legenda fase/modulo), leggere `z` e `f(z)` con la sonda, aggiungere poli con un clic, trascinare i poli dentro o fuori dal contorno `C`, spostare o ridimensionare `C` ed esportare PNG.
 
 ## Requisiti e avvio
 

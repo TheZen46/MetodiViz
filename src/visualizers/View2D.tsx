@@ -9,11 +9,14 @@ import {
   SceneSpec,
   VectorFieldObject,
 } from '../engine/dsl/types';
+import { adaptPlotColor, extractLevelSegments2D } from '../engine/math/colorPalettes';
+import { getEffectiveComplexBounds } from '../engine/math/domainColoring';
 import {
   dirichletKernel,
   evaluateFourierPartialSum,
   fourierCoefficients,
   integrateFieldLineRK4,
+  partialDerivatives2D,
   vectorFieldCurlAndDiv,
 } from '../engine/math/numerics';
 
@@ -33,9 +36,32 @@ interface Camera2D {
   yMax: number;
 }
 
+function niceStep(span: number): number {
+  const safeSpan = Math.max(1e-6, span);
+  const raw = safeSpan / 10;
+  const pow10 = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / pow10;
+  if (norm > 5) return 5 * pow10;
+  if (norm > 2) return 2 * pow10;
+  return pow10;
+}
+
+function defaultEqualAspect(scene: SceneSpec): boolean {
+  const spanX = scene.range.x[1] - scene.range.x[0];
+  const spanY = scene.range.y[1] - scene.range.y[0];
+  if (spanX <= 0 || spanY <= 0) return false;
+  const ratio = Math.max(spanX / spanY, spanY / spanX);
+  if (ratio > 2.6) return false;
+  return scene.objects.some(
+    (o) =>
+      o.visible &&
+      (o.kind === 'levelset' || o.kind === 'vectorfield' || o.kind === 'domain' || o.kind === 'curve')
+  );
+}
+
 function fourierSignalFn(preset: 'square' | 'sawtooth'): (x: number) => number {
   const wrapPi = (x: number) => {
-    let t = ((x + Math.PI) % (2 * Math.PI));
+    let t = (x + Math.PI) % (2 * Math.PI);
     if (t < 0) t += 2 * Math.PI;
     return t - Math.PI;
   };
@@ -79,6 +105,13 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   const [tool, setTool] = useState<Tool2D>('pan');
+  const [equalAspect, setEqualAspect] = useState<boolean>(() => defaultEqualAspect(scene));
+  const [showHeatmap, setShowHeatmap] = useState<boolean>(
+    () =>
+      Boolean(scene.overlay?.showCurlHeatmap) ||
+      scene.objects.some((o) => o.kind === 'vectorfield' && o.visible && o.showCurlHeatmap)
+  );
+  const [isPanning, setIsPanning] = useState(false);
   const [cam, setCam] = useState<Camera2D>(() => ({
     xMin: scene.range.x[0],
     xMax: scene.range.x[1],
@@ -92,8 +125,9 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     values: Array<{ label: string; val: string }>;
   } | null>(null);
 
-  // Sync camera when scene range resets (e.g. switching proof or preset)
   const rangeKey = `${scene.range.x[0]},${scene.range.x[1]},${scene.range.y[0]},${scene.range.y[1]}`;
+  const sceneContextKey = `${rangeKey}|${scene.objects.map((o) => `${o.id}:${o.kind}`).join(',')}`;
+
   useEffect(() => {
     setCam({
       xMin: scene.range.x[0],
@@ -102,7 +136,12 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       yMax: scene.range.y[1],
     });
     setFlowSeeds([]);
-  }, [rangeKey]);
+    setEqualAspect(defaultEqualAspect(scene));
+    setShowHeatmap(
+      Boolean(scene.overlay?.showCurlHeatmap) ||
+        scene.objects.some((o) => o.kind === 'vectorfield' && o.visible && o.showCurlHeatmap)
+    );
+  }, [sceneContextKey]);
 
   const scope = useMemo(() => buildParamScope(scene), [scene]);
 
@@ -150,64 +189,91 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const toScreenX = (x: number) => ((x - cam.xMin) / (cam.xMax - cam.xMin)) * w;
-    const toScreenY = (y: number) => h - ((y - cam.yMin) / (cam.yMax - cam.yMin)) * h;
+    const viewCam = equalAspect ? getEffectiveComplexBounds(cam, w, h) : cam;
+    const spanX = viewCam.xMax - viewCam.xMin;
+    const spanY = viewCam.yMax - viewCam.yMin;
+    const toScreenX = (x: number) => ((x - viewCam.xMin) / spanX) * w;
+    const toScreenY = (y: number) => h - ((y - viewCam.yMin) / spanY) * h;
+
+    const haloColor = theme === 'dark' ? 'rgba(18, 20, 23, 0.92)' : 'rgba(245, 242, 235, 0.94)';
+    const drawHaloText = (text: string, x: number, y: number, fill: string, lineWidth = 3.2) => {
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = haloColor;
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = fill;
+      ctx.fillText(text, x, y);
+      ctx.restore();
+    };
 
     // Background
     ctx.fillStyle = theme === 'dark' ? '#121417' : '#f5f2eb';
     ctx.fillRect(0, 0, w, h);
 
-    // Optional Curl heatmap inside domain or viewport
     const vectorFields = scene.objects.filter(
       (o): o is VectorFieldObject => o.kind === 'vectorfield' && o.visible
     );
     const domains = scene.objects.filter((o): o is DomainObject => o.kind === 'domain' && o.visible);
 
-    // Draw grid
-    const spanX = cam.xMax - cam.xMin;
-    const rawStep = spanX / 10;
-    const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
-    const step = rawStep / pow10 > 5 ? 5 * pow10 : rawStep / pow10 > 2 ? 2 * pow10 : pow10;
+    // Draw grid (independent stepX / stepY so wide ranges keep crisp Y lines)
+    const stepX = niceStep(spanX);
+    const stepY = niceStep(spanY);
+    const pxPerStepX = (stepX / spanX) * w;
+    const pxPerStepY = (stepY / spanY) * h;
 
-    ctx.strokeStyle = theme === 'dark' ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.18)';
+    ctx.strokeStyle = theme === 'dark' ? 'rgba(148, 163, 184, 0.14)' : 'rgba(100, 116, 139, 0.16)';
     ctx.lineWidth = 1;
-    ctx.font = '11px system-ui, sans-serif';
-    ctx.fillStyle = theme === 'dark' ? '#94a3b8' : '#475569';
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const tickColor = theme === 'dark' ? '#94a3b8' : '#475569';
 
-    const startGx = Math.ceil(cam.xMin / step) * step;
-    for (let x = startGx; x <= cam.xMax; x += step) {
+    const startGx = Math.ceil(viewCam.xMin / stepX) * stepX;
+    for (let x = startGx; x <= viewCam.xMax + 1e-9; x += stepX) {
       const sx = toScreenX(x);
       ctx.beginPath();
       ctx.moveTo(sx, 0);
       ctx.lineTo(sx, h);
       ctx.stroke();
-      if (Math.abs(x) > step * 0.1) {
-        ctx.fillText(Number(x.toFixed(2)).toString(), sx + 3, Math.min(h - 6, Math.max(14, toScreenY(0) + 12)));
+      if (pxPerStepX >= 32 && Math.abs(x) > stepX * 0.15) {
+        drawHaloText(
+          Number(x.toFixed(2)).toString(),
+          sx + 3,
+          Math.min(h - 6, Math.max(14, toScreenY(0) + 12)),
+          tickColor,
+          2.5
+        );
       }
     }
-    const startGy = Math.ceil(cam.yMin / step) * step;
-    for (let y = startGy; y <= cam.yMax; y += step) {
+    const startGy = Math.ceil(viewCam.yMin / stepY) * stepY;
+    for (let y = startGy; y <= viewCam.yMax + 1e-9; y += stepY) {
       const sy = toScreenY(y);
       ctx.beginPath();
       ctx.moveTo(0, sy);
       ctx.lineTo(w, sy);
       ctx.stroke();
-      if (Math.abs(y) > step * 0.1) {
-        ctx.fillText(Number(y.toFixed(2)).toString(), Math.max(6, Math.min(w - 30, toScreenX(0) + 5)), sy - 3);
+      if (pxPerStepY >= 24 && Math.abs(y) > stepY * 0.15) {
+        drawHaloText(
+          Number(y.toFixed(2)).toString(),
+          Math.max(6, Math.min(w - 34, toScreenX(0) + 5)),
+          sy - 3,
+          tickColor,
+          2.5
+        );
       }
     }
 
     // Axes
     ctx.strokeStyle = theme === 'dark' ? '#64748b' : '#475569';
     ctx.lineWidth = 1.5;
-    if (cam.yMin <= 0 && cam.yMax >= 0) {
+    if (viewCam.yMin <= 0 && viewCam.yMax >= 0) {
       const y0 = toScreenY(0);
       ctx.beginPath();
       ctx.moveTo(0, y0);
       ctx.lineTo(w, y0);
       ctx.stroke();
     }
-    if (cam.xMin <= 0 && cam.xMax >= 0) {
+    if (viewCam.xMin <= 0 && viewCam.xMax >= 0) {
       const x0 = toScreenX(0);
       ctx.beginPath();
       ctx.moveTo(x0, 0);
@@ -227,7 +293,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       const samples = 80;
 
       // Curl heatmap inside domain if requested and vector field present
-      if ((scene.overlay?.showCurlHeatmap || vectorFields.some((v) => v.showCurlHeatmap)) && vectorFields[0]) {
+      if (showHeatmap && vectorFields[0]) {
         const vf = vectorFields[0];
         const F1 = compileRealExpr(vf.fxExpr, scope);
         const F2 = compileRealExpr(vf.fyExpr, scope);
@@ -248,8 +314,11 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
                 x,
                 y
               );
-              const intensity = Math.min(0.45, Math.abs(curl) * 0.14);
-              ctx.fillStyle = curl >= 0 ? `rgba(52, 211, 153, ${intensity})` : `rgba(244, 63, 94, ${intensity})`;
+              const intensity = Math.min(0.42, Math.abs(curl) * 0.14);
+              ctx.fillStyle =
+                curl >= 0
+                  ? `rgba(20, 184, 166, ${intensity})`
+                  : `rgba(225, 29, 72, ${intensity})`;
               const sx = toScreenX(x - dx / 2);
               const sy = toScreenY(y + dy / 2);
               const sw = toScreenX(x + dx / 2) - sx + 1;
@@ -274,11 +343,11 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
         ctx.lineTo(toScreenX(x), toScreenY(y));
       }
       ctx.closePath();
-      ctx.fillStyle = 'rgba(52, 211, 153, 0.12)';
+      ctx.fillStyle = theme === 'dark' ? 'rgba(52, 211, 153, 0.12)' : 'rgba(21, 128, 61, 0.11)';
       ctx.fill();
 
-      // Draw 4 boundary curves with counterclockwise arrows: gamma_1 (bottom), gamma_2 (right), gamma_3 (top), gamma_4 (left)
-      const drawCurveSeg = (pts: Array<{ x: number; y: number }>, color: string, label: string) => {
+      const drawCurveSeg = (pts: Array<{ x: number; y: number }>, rawColor: string, label: string) => {
+        const color = adaptPlotColor(rawColor, theme);
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
         ctx.lineWidth = 2.6;
@@ -295,7 +364,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
           const p1 = pts[mid];
           drawArrow(ctx, toScreenX(p0.x), toScreenY(p0.y), toScreenX(p1.x), toScreenY(p1.y), 9);
           ctx.font = 'bold 12px system-ui, sans-serif';
-          ctx.fillText(label, toScreenX(p1.x) + 8, toScreenY(p1.y) - 6);
+          drawHaloText(label, toScreenX(p1.x) + 8, toScreenY(p1.y) - 6, color);
         }
       };
 
@@ -325,20 +394,19 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       drawCurveSeg(g3, '#f472b6', 'γ₃');
       drawCurveSeg(g4, '#a78bfa', 'γ₄');
 
-      // Vertical slice E(x) if enabled
       if (scene.overlay?.showSlice) {
         const xs = Math.max(a, Math.min(b, scope[dom.sliceXParam ?? 'xSlice'] ?? (a + b) / 2));
         const y0 = alphaFn({ x: xs });
         const y1 = betaFn({ x: xs });
-        ctx.strokeStyle = '#fb923c';
+        const sliceCol = adaptPlotColor('#fb923c', theme);
+        ctx.strokeStyle = sliceCol;
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(toScreenX(xs), toScreenY(y0));
         ctx.lineTo(toScreenX(xs), toScreenY(y1));
         ctx.stroke();
-        ctx.fillStyle = '#fb923c';
         ctx.font = 'bold 12px system-ui, sans-serif';
-        ctx.fillText('E(x)', toScreenX(xs) + 6, toScreenY((y0 + y1) / 2));
+        drawHaloText('E(x)', toScreenX(xs) + 6, toScreenY((y0 + y1) / 2), sliceCol);
       }
     }
 
@@ -350,22 +418,23 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
 
       const cols = 16;
       const rows = 12;
-      const cellW = (cam.xMax - cam.xMin) / cols;
-      const cellH = (cam.yMax - cam.yMin) / rows;
+      const cellW = spanX / cols;
+      const cellH = spanY / rows;
       const maxArrowWorld = Math.min(cellW, cellH) * 0.72;
+      const vfColor = adaptPlotColor(vf.color, theme);
 
-      ctx.strokeStyle = vf.color;
-      ctx.fillStyle = vf.color;
+      ctx.strokeStyle = vfColor;
+      ctx.fillStyle = vfColor;
       ctx.lineWidth = 1.4;
       for (let ix = 0; ix < cols; ix++) {
         for (let iy = 0; iy < rows; iy++) {
-          const x = cam.xMin + (ix + 0.5) * cellW;
-          const y = cam.yMin + (iy + 0.5) * cellH;
+          const x = viewCam.xMin + (ix + 0.5) * cellW;
+          const y = viewCam.yMin + (iy + 0.5) * cellH;
           const vx = F1({ x, y });
           const vy = F2({ x, y });
           const mag = Math.hypot(vx, vy);
           if (!Number.isFinite(mag) || mag < 1e-6) continue;
-          const scale = maxArrowWorld * Math.min(1, mag / 2.2) / mag;
+          const scale = (maxArrowWorld * Math.min(1, mag / 2.2)) / mag;
           const x2 = x + vx * scale;
           const y2 = y + vy * scale;
           drawArrow(ctx, toScreenX(x), toScreenY(y), toScreenX(x2), toScreenY(y2), 5.5);
@@ -373,6 +442,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       }
 
       // User-clicked RK4 flow lines
+      const flowColor = adaptPlotColor('#facc15', theme);
       for (const seed of flowSeeds) {
         const pts = integrateFieldLineRK4(
           (px, py) => F1({ x: px, y: py }),
@@ -381,7 +451,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
           seed.y
         );
         if (pts.length > 1) {
-          ctx.strokeStyle = '#facc15';
+          ctx.strokeStyle = flowColor;
           ctx.lineWidth = 2;
           ctx.beginPath();
           pts.forEach((p, idx) => {
@@ -400,14 +470,13 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       const x0 = scope.x0 ?? 0;
 
       if (fMode === 'signal') {
-        // Target function f(x)
         ctx.strokeStyle = theme === 'dark' ? '#94a3b8' : '#64748b';
         ctx.lineWidth = 2;
         ctx.setLineDash([5, 4]);
         ctx.beginPath();
         let prevY: number | null = null;
         for (let i = 0; i <= samples; i++) {
-          const x = cam.xMin + ((cam.xMax - cam.xMin) * i) / samples;
+          const x = viewCam.xMin + (spanX * i) / samples;
           const y = fourierData.fn(x);
           if (prevY !== null && Math.abs(y - prevY) > 1.2) {
             ctx.stroke();
@@ -423,12 +492,11 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Partial sum S_N(x)
-        ctx.strokeStyle = '#38bdf8';
+        ctx.strokeStyle = adaptPlotColor('#38bdf8', theme);
         ctx.lineWidth = 2.6;
         ctx.beginPath();
         for (let i = 0; i <= samples; i++) {
-          const x = cam.xMin + ((cam.xMax - cam.xMin) * i) / samples;
+          const x = viewCam.xMin + (spanX * i) / samples;
           const y = evaluateFourierPartialSum(
             fourierData.coeffs.a0,
             fourierData.coeffs.ak,
@@ -440,39 +508,37 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
         }
         ctx.stroke();
 
-        // Jump mean highlight at x0
         if (scene.overlay?.showJumpMean) {
           const yLeft = fourierData.fn(x0 - 0.002);
           const yRight = fourierData.fn(x0 + 0.002);
           const yMean = (yLeft + yRight) / 2;
-          const drawDot = (wx: number, wy: number, col: string, lbl: string) => {
+          const drawDot = (wx: number, wy: number, rawCol: string, lbl: string) => {
+            const col = adaptPlotColor(rawCol, theme);
             ctx.fillStyle = col;
             ctx.beginPath();
             ctx.arc(toScreenX(wx), toScreenY(wy), 5.5, 0, Math.PI * 2);
             ctx.fill();
             ctx.font = 'bold 12px system-ui, sans-serif';
-            ctx.fillText(lbl, toScreenX(wx) + 8, toScreenY(wy) - 4);
+            drawHaloText(lbl, toScreenX(wx) + 8, toScreenY(wy) - 4, col);
           };
           drawDot(x0, yLeft, '#f472b6', 'f(x⁻)');
           drawDot(x0, yRight, '#34d399', 'f(x⁺)');
           drawDot(x0, yMean, '#facc15', 'Media');
         }
       } else if (fMode === 'kernel') {
-        // Dirichlet Kernel D_N(y)
-        ctx.strokeStyle = '#f59e0b';
+        ctx.strokeStyle = adaptPlotColor('#f59e0b', theme);
         ctx.lineWidth = 2.4;
         ctx.beginPath();
         for (let i = 0; i <= samples; i++) {
-          const y = cam.xMin + ((cam.xMax - cam.xMin) * i) / samples;
+          const y = viewCam.xMin + (spanX * i) / samples;
           const val = dirichletKernel(fourierData.N, y);
           if (i === 0) ctx.moveTo(toScreenX(y), toScreenY(val));
           else ctx.lineTo(toScreenX(y), toScreenY(val));
         }
         ctx.stroke();
       } else if (fMode === 'phi') {
-        // Phi^-(y) on [-pi, 0)
         const fMinus = fourierData.fn(x0 - 0.002);
-        ctx.strokeStyle = '#a78bfa';
+        ctx.strokeStyle = adaptPlotColor('#a78bfa', theme);
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         let started = false;
@@ -490,14 +556,14 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
         }
         ctx.stroke();
 
-        // Limit dot at y=0
         const derivLeft = (fourierData.fn(x0 - 0.002) - fourierData.fn(x0 - 0.012)) / 0.01;
-        ctx.fillStyle = '#facc15';
+        const dotCol = adaptPlotColor('#facc15', theme);
+        ctx.fillStyle = dotCol;
         ctx.beginPath();
         ctx.arc(toScreenX(0), toScreenY(derivLeft), 5.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.font = 'bold 12px system-ui, sans-serif';
-        ctx.fillText("f'(x⁻) (limite finito)", toScreenX(0) + 8, toScreenY(derivLeft) - 4);
+        drawHaloText("f'(x⁻) (limite finito)", toScreenX(0) + 8, toScreenY(derivLeft) - 4, dotCol);
       }
     }
 
@@ -506,7 +572,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     for (const pObj of plots) {
       const fn = compileRealExpr(pObj.expr, scope);
       if (!fn) continue;
-      ctx.strokeStyle = pObj.color;
+      ctx.strokeStyle = adaptPlotColor(pObj.color, theme);
       ctx.lineWidth = 2.4;
       if (pObj.dashed) ctx.setLineDash([6, 4]);
       else ctx.setLineDash([]);
@@ -516,14 +582,14 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       let started = false;
       let prevY: number | null = null;
       for (let i = 0; i <= samples; i++) {
-        const x = cam.xMin + ((cam.xMax - cam.xMin) * i) / samples;
+        const x = viewCam.xMin + (spanX * i) / samples;
         const y = fn({ x });
         if (!Number.isFinite(y) || Math.abs(y) > 1e5) {
           started = false;
           prevY = null;
           continue;
         }
-        if (prevY !== null && Math.abs(y - prevY) > (cam.yMax - cam.yMin) * 0.65) {
+        if (prevY !== null && Math.abs(y - prevY) > spanY * 0.65) {
           ctx.stroke();
           ctx.beginPath();
           started = false;
@@ -540,75 +606,50 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       ctx.setLineDash([]);
     }
 
-    // Level sets (Marching Squares)
+    // Level sets (shared Marching Squares)
     const levelSets = scene.objects.filter((o): o is LevelSetObject => o.kind === 'levelset' && o.visible);
     for (const ls of levelSets) {
       const fn = compileRealExpr(ls.expr, scope);
       if (!fn) continue;
       const nx = 64;
       const ny = 64;
-      const dx = (cam.xMax - cam.xMin) / nx;
-      const dy = (cam.yMax - cam.yMin) / ny;
+      const dx = spanX / nx;
+      const dy = spanY / ny;
       const grid: number[][] = [];
       for (let iy = 0; iy <= ny; iy++) {
         const row: number[] = [];
-        const y = cam.yMin + iy * dy;
+        const y = viewCam.yMin + iy * dy;
         for (let ix = 0; ix <= nx; ix++) {
-          const x = cam.xMin + ix * dx;
+          const x = viewCam.xMin + ix * dx;
           row.push(fn({ x, y }));
         }
         grid.push(row);
       }
 
-      const interp = (p1x: number, p1y: number, v1: number, p2x: number, p2y: number, v2: number, c: number) => {
-        const denom = v2 - v1;
-        const t = Math.abs(denom) < 1e-9 ? 0.5 : (c - v1) / denom;
-        return { x: p1x + t * (p2x - p1x), y: p1y + t * (p2y - p1y) };
-      };
-
+      const lsColor = adaptPlotColor(ls.color, theme);
       ls.levels.forEach((cVal, lIdx) => {
-        ctx.strokeStyle = ls.color;
+        const segs = extractLevelSegments2D(
+          grid,
+          viewCam.xMin,
+          viewCam.xMax,
+          viewCam.yMin,
+          viewCam.yMax,
+          cVal
+        );
+        if (segs.length === 0) return;
+
+        ctx.strokeStyle = lsColor;
         ctx.lineWidth = lIdx === 0 ? 2.2 : 1.7;
         ctx.beginPath();
-        let labelPos: { x: number; y: number } | null = null;
-
-        for (let iy = 0; iy < ny; iy++) {
-          const y0 = cam.yMin + iy * dy;
-          const y1 = y0 + dy;
-          for (let ix = 0; ix < nx; ix++) {
-            const x0 = cam.xMin + ix * dx;
-            const x1 = x0 + dx;
-            const v00 = grid[iy][ix];
-            const v10 = grid[iy][ix + 1];
-            const v11 = grid[iy + 1][ix + 1];
-            const v01 = grid[iy + 1][ix];
-            if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v11) || !Number.isFinite(v01)) {
-              continue;
-            }
-            const pts: Array<{ x: number; y: number }> = [];
-            if ((v00 - cVal) * (v10 - cVal) <= 0 && v00 !== v10) pts.push(interp(x0, y0, v00, x1, y0, v10, cVal));
-            if ((v10 - cVal) * (v11 - cVal) <= 0 && v10 !== v11) pts.push(interp(x1, y0, v10, x1, y1, v11, cVal));
-            if ((v11 - cVal) * (v01 - cVal) <= 0 && v11 !== v01) pts.push(interp(x1, y1, v11, x0, y1, v01, cVal));
-            if ((v01 - cVal) * (v00 - cVal) <= 0 && v01 !== v00) pts.push(interp(x0, y1, v01, x0, y0, v00, cVal));
-
-            if (pts.length >= 2) {
-              ctx.moveTo(toScreenX(pts[0].x), toScreenY(pts[0].y));
-              ctx.lineTo(toScreenX(pts[1].x), toScreenY(pts[1].y));
-              if (!labelPos && ix > 4 && iy > 4) labelPos = pts[0];
-            }
-            if (pts.length === 4) {
-              ctx.moveTo(toScreenX(pts[2].x), toScreenY(pts[2].y));
-              ctx.lineTo(toScreenX(pts[3].x), toScreenY(pts[3].y));
-            }
-          }
+        for (const s of segs) {
+          ctx.moveTo(toScreenX(s.x1), toScreenY(s.y1));
+          ctx.lineTo(toScreenX(s.x2), toScreenY(s.y2));
         }
         ctx.stroke();
 
-        if (labelPos) {
-          ctx.fillStyle = ls.color;
-          ctx.font = 'bold 11px system-ui, sans-serif';
-          ctx.fillText(`c=${cVal}`, toScreenX(labelPos.x) + 4, toScreenY(labelPos.y) - 4);
-        }
+        const labelSeg = segs[Math.floor(segs.length * 0.25)] ?? segs[0];
+        ctx.font = 'bold 11px system-ui, sans-serif';
+        drawHaloText(`c=${cVal}`, toScreenX(labelSeg.x1) + 4, toScreenY(labelSeg.y1) - 4, lsColor);
       });
     }
 
@@ -622,7 +663,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       if (!fx || !fy || !tMinFn || !tMaxFn) continue;
       const tMin = tMinFn({});
       const tMax = tMaxFn({});
-      ctx.strokeStyle = cObj.color;
+      ctx.strokeStyle = adaptPlotColor(cObj.color, theme);
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       for (let i = 0; i <= 200; i++) {
@@ -640,17 +681,16 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     for (const pt of points) {
       const sx = toScreenX(pt.x);
       const sy = toScreenY(pt.y);
-      ctx.fillStyle = pt.color;
+      ctx.fillStyle = adaptPlotColor(pt.color, theme);
       ctx.beginPath();
       ctx.arc(sx, sy, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = theme === 'dark' ? '#0f172a' : '#ffffff';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
       if (pt.label) {
-        ctx.fillStyle = theme === 'dark' ? '#f8fafc' : '#0f172a';
         ctx.font = 'bold 12px system-ui, sans-serif';
-        ctx.fillText(pt.label, sx + 9, sy - 6);
+        drawHaloText(pt.label, sx + 9, sy - 6, theme === 'dark' ? '#f8fafc' : '#0f172a');
       }
     }
 
@@ -658,7 +698,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     if (probe) {
       const px = toScreenX(probe.x);
       const py = toScreenY(probe.y);
-      ctx.strokeStyle = 'rgba(250, 204, 21, 0.5)';
+      ctx.strokeStyle = theme === 'dark' ? 'rgba(250, 204, 21, 0.55)' : 'rgba(154, 77, 8, 0.55)';
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -669,9 +709,8 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       ctx.stroke();
       ctx.setLineDash([]);
     }
-  }, [scene, scope, cam, theme, flowSeeds, probe, fourierData]);
+  }, [scene, scope, cam, theme, flowSeeds, probe, fourierData, equalAspect, showHeatmap]);
 
-  // Resize observer to trigger repaint when split-pane resizes
   const [, setTick] = useState(0);
   useEffect(() => {
     const host = hostRef.current;
@@ -681,22 +720,37 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     return () => obs.disconnect();
   }, []);
 
+  const getCurrentViewCam = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !equalAspect) return cam;
+    const rect = canvas.getBoundingClientRect();
+    return getEffectiveComplexBounds(cam, rect.width || 640, rect.height || 460);
+  };
+
   const screenToWorld = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
-    const x = cam.xMin + ((clientX - rect.left) / rect.width) * (cam.xMax - cam.xMin);
-    const y = cam.yMax - ((clientY - rect.top) / rect.height) * (cam.yMax - cam.yMin);
-    return { x, y };
+    const viewCam = equalAspect
+      ? getEffectiveComplexBounds(cam, rect.width || 640, rect.height || 460)
+      : cam;
+    return {
+      x: viewCam.xMin + ((clientX - rect.left) / rect.width) * (viewCam.xMax - viewCam.xMin),
+      y: viewCam.yMax - ((clientY - rect.top) / rect.height) * (viewCam.yMax - viewCam.yMin),
+    };
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const wPos = screenToWorld(e.clientX, e.clientY);
-    const points = scene.objects.filter((o): o is PointObject => o.kind === 'point' && o.visible && o.draggable !== false);
-    const hitTol = (cam.xMax - cam.xMin) * 0.03;
+    const points = scene.objects.filter(
+      (o): o is PointObject => o.kind === 'point' && o.visible && o.draggable !== false
+    );
+    const viewCam = getCurrentViewCam();
+    const hitTol = (viewCam.xMax - viewCam.xMin) * 0.03;
     const hitPt = points.find((p) => Math.hypot(p.x - wPos.x, p.y - wPos.y) < hitTol);
 
     if (hitPt && onUpdatePoint && tool === 'pan') {
+      setIsPanning(true);
       dragRef.current = {
         active: true,
         mode: 'point',
@@ -709,6 +763,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       return;
     }
 
+    if (tool === 'pan') setIsPanning(true);
     dragRef.current = {
       active: true,
       mode: 'pan',
@@ -737,8 +792,11 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
 
       if (tool === 'pan') {
         const sc = dragRef.current.startCam;
-        const dxWorld = (dxPx / rect.width) * (sc.xMax - sc.xMin);
-        const dyWorld = (dyPx / rect.height) * (sc.yMax - sc.yMin);
+        const scView = equalAspect
+          ? getEffectiveComplexBounds(sc, rect.width || 640, rect.height || 460)
+          : sc;
+        const dxWorld = (dxPx / rect.width) * (scView.xMax - scView.xMin);
+        const dyWorld = (dyPx / rect.height) * (scView.yMax - scView.yMin);
         setCam({
           xMin: sc.xMin - dxWorld,
           xMax: sc.xMax - dxWorld,
@@ -759,6 +817,18 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
             const v = fn({ x: wPos.x });
             if (Number.isFinite(v)) values.push({ label: obj.id, val: v.toFixed(3) });
           }
+        } else if (obj.kind === 'levelset') {
+          const fn = compileRealExpr(obj.expr, scope);
+          if (fn) {
+            const val = fn({ x: wPos.x, y: wPos.y });
+            const d = partialDerivatives2D((px, py) => fn({ x: px, y: py }), wPos.x, wPos.y);
+            if (Number.isFinite(val)) {
+              values.push({
+                label: `${obj.id}(x,y)`,
+                val: `${val.toFixed(3)} | ∇=(${d.fx.toFixed(2)}, ${d.fy.toFixed(2)})`,
+              });
+            }
+          }
         } else if (obj.kind === 'vectorfield') {
           const F1 = compileRealExpr(obj.fxExpr, scope);
           const F2 = compileRealExpr(obj.fyExpr, scope);
@@ -776,6 +846,18 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
               val: `(${fx.toFixed(2)}, ${fy.toFixed(2)}) | rot=${curl.toFixed(2)} | div=${div.toFixed(2)}`,
             });
           }
+        } else if (obj.kind === 'domain') {
+          const aFn = compileRealExpr(obj.aExpr, scope);
+          const bFn = compileRealExpr(obj.bExpr, scope);
+          const alFn = compileRealExpr(obj.alphaExpr, scope);
+          const beFn = compileRealExpr(obj.betaExpr, scope);
+          if (aFn && bFn && alFn && beFn) {
+            const a = aFn({});
+            const b = bFn({});
+            const inX = wPos.x >= a && wPos.x <= b;
+            const inD = inX && wPos.y >= alFn({ x: wPos.x }) && wPos.y <= beFn({ x: wPos.x });
+            values.push({ label: `Dominio ${obj.id}`, val: inD ? 'dentro' : 'fuori' });
+          }
         }
       }
       setProbe({ x: wPos.x, y: wPos.y, values });
@@ -787,6 +869,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const wasMoved = dragRef.current.moved;
     dragRef.current.active = false;
+    setIsPanning(false);
     if (wasMoved) return;
 
     const wPos = screenToWorld(e.clientX, e.clientY);
@@ -799,17 +882,36 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
     const factor = e.deltaY > 0 ? 1.12 : 0.89;
     const wPos = screenToWorld(e.clientX, e.clientY);
-    setCam((prev) => ({
-      xMin: wPos.x - (wPos.x - prev.xMin) * factor,
-      xMax: wPos.x + (prev.xMax - wPos.x) * factor,
-      yMin: wPos.y - (wPos.y - prev.yMin) * factor,
-      yMax: wPos.y + (prev.yMax - wPos.y) * factor,
-    }));
+    setCam((prev) => {
+      const prevView = equalAspect
+        ? getEffectiveComplexBounds(prev, rect.width || 640, rect.height || 460)
+        : prev;
+      return {
+        xMin: wPos.x - (wPos.x - prevView.xMin) * factor,
+        xMax: wPos.x + (prevView.xMax - wPos.x) * factor,
+        yMin: wPos.y - (wPos.y - prevView.yMin) * factor,
+        yMax: wPos.y + (prevView.yMax - wPos.y) * factor,
+      };
+    });
+  };
+
+  const handleSavePng = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = 'metodiviz-2d.png';
+    a.click();
   };
 
   const hasVectorField = scene.objects.some((o) => o.kind === 'vectorfield' && o.visible);
+  const hasDomainAndField =
+    hasVectorField && scene.objects.some((o) => o.kind === 'domain' && o.visible);
 
   return (
     <div className="viz-wrapper">
@@ -853,7 +955,27 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
           )}
         </div>
 
-        <div className="viz-tool-group">
+        <div className="viz-tool-group" role="group" aria-label="Opzioni vista 2D">
+          <button
+            type="button"
+            className="viz-btn"
+            aria-pressed={equalAspect}
+            onClick={() => setEqualAspect((v) => !v)}
+            title="Mantieni proporzioni 1:1 tra asse X e asse Y"
+          >
+            Scala 1:1
+          </button>
+          {hasDomainAndField && (
+            <button
+              type="button"
+              className="viz-btn"
+              aria-pressed={showHeatmap}
+              onClick={() => setShowHeatmap((v) => !v)}
+              title="Mostra o nascondi la mappa di densità del rotore nel dominio"
+            >
+              Mappa rotore
+            </button>
+          )}
           {flowSeeds.length > 0 && (
             <button type="button" className="viz-btn" onClick={() => setFlowSeeds([])}>
               Pulisci Tracce
@@ -873,17 +995,24 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
           >
             Reset Vista
           </button>
+          <button type="button" className="viz-btn" onClick={handleSavePng}>
+            Salva PNG
+          </button>
         </div>
       </div>
 
       <div className="viz-canvas-host" ref={hostRef}>
         <canvas
           ref={canvasRef}
+          style={{
+            cursor: tool === 'pan' ? (isPanning ? 'grabbing' : 'grab') : 'crosshair',
+          }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerLeave={() => {
             dragRef.current.active = false;
+            setIsPanning(false);
             setProbe(null);
           }}
           onWheel={handleWheel}

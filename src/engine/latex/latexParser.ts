@@ -34,12 +34,14 @@ const KNOWN_FUNCTIONS = new Set([
   'asin',
   'acos',
   'atan',
+  'atan2',
   'sinh',
   'cosh',
   'tanh',
   'exp',
   'ln',
   'log',
+  'log10',
   'sqrt',
   'abs',
   'sinc',
@@ -160,6 +162,11 @@ function cleanTokenize(input: string): CleanToken[] {
       }
       const cmdStart = i;
       while (i < s.length && /[a-zA-Z]/.test(s[i])) i++;
+      let ext = i;
+      while (ext < s.length && /[0-9]/.test(s[ext])) ext++;
+      if (ext > i && KNOWN_FUNCTIONS.has(s.slice(cmdStart, ext).toLowerCase())) {
+        i = ext;
+      }
       tokens.push({ kind: 'cmd', value: s.slice(cmdStart, i), pos: start });
       continue;
     }
@@ -447,6 +454,11 @@ class Parser {
 
       if (cmd === 'sum') {
         return this.parseSum();
+      }
+
+      if (cmd === 'bar' || cmd === 'overline') {
+        const arg = this.parseGroupOrExpr();
+        return { type: 'call', name: 'conj', args: [arg] };
       }
 
       const lowerCmd = cmd.toLowerCase();

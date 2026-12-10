@@ -125,4 +125,28 @@ point O: (0, 0, 0) color #e5a93c
 measure "det H(0,0)" = hessianDet(f, 0, 0)
 measure "Classificazione" = hessianClass(f, 0, 0)`,
   },
+  {
+    id: 'gaussian-tangent-3d',
+    title: 'Campana Gaussiana 3D',
+    subtitle: 'Studia piano tangente e sezioni circolari z = c',
+    view: '3d',
+    dsl: `view: 3d
+range: x in [-3, 3], y in [-3, 3], z in [0, 2.6]
+
+param a = 1.6 in [0.4, 4] step 0.1
+
+surface G: z = 2.2 \\cdot e^{-\\frac{x^2 + y^2}{a}} color #38bdf8
+point P0: (0, 0, 2.2) color #e5a93c`,
+  },
+  {
+    id: 'complex-roots-unit',
+    title: 'Radici cubiche z³ - 1',
+    subtitle: 'Zeri sul cerchio unitario e fasi ogni 120 gradi',
+    view: 'complex',
+    dsl: `view: complex
+range: x in [-2.4, 2.4], y in [-2, 2]
+
+complex f: f(z) = z^3 - 1
+contour S1: circle(0, 0, 1.35) color #38bdf8`,
+  },
 ];

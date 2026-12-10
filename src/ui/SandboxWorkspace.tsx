@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Share2, Trash2 } from 'lucide-react';
 import { parseDsl } from '../engine/dsl/dslParser';
 import { serializeSceneToDsl } from '../engine/dsl/dslSerializer';
 import { DSL_PRESETS } from '../engine/dsl/presets';
+import { encodeSceneToHash } from '../engine/dsl/shareUrl';
 import { DslDiagnostic, SceneObject, SceneSpec, ViewMode } from '../engine/dsl/types';
 import { MathLatexInput } from './MathLatexInput';
 import { SceneViewport } from './SceneViewport';
+import { useSplitWidth } from './useSplitWidth';
 
 interface SandboxWorkspaceProps {
   theme: 'dark' | 'light';
@@ -34,6 +36,78 @@ function loadSavedScenes(): SavedSceneItem[] {
   }
 }
 
+function nextObjectId(prefix: string, objects: SceneObject[]): string {
+  const used = new Set(objects.map((o) => o.id));
+  let idx = 1;
+  while (used.has(`${prefix}_${idx}`)) idx++;
+  return `${prefix}_${idx}`;
+}
+
+function nextParamName(params: SceneSpec['params']): string {
+  const used = new Set(params.map((p) => p.name));
+  const candidates = ['a', 'b', 'c', 'k', 'r', 'R'];
+  for (const cand of candidates) {
+    if (!used.has(cand)) return cand;
+  }
+  let idx = 1;
+  while (used.has(`p_${idx}`)) idx++;
+  return `p_${idx}`;
+}
+
+interface NumFieldProps {
+  id: string;
+  label: string;
+  value: number;
+  step?: number;
+  min?: number;
+  onCommit: (next: number) => void;
+}
+
+const NumField: React.FC<NumFieldProps> = ({
+  id,
+  label,
+  value,
+  step = 0.1,
+  min,
+  onCommit,
+}) => {
+  const [draft, setDraft] = useState(() => String(Number(value.toFixed(3))));
+
+  useEffect(() => {
+    setDraft(String(Number(value.toFixed(3))));
+  }, [value]);
+
+  return (
+    <div className="range-field">
+      <label htmlFor={id} className="field-label">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="number"
+        step={step}
+        min={min}
+        className="text-input"
+        value={draft}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          const n = Number(raw);
+          if (raw.trim() !== '' && Number.isFinite(n) && (min === undefined || n >= min)) {
+            onCommit(n);
+          }
+        }}
+        onBlur={() => {
+          const n = Number(draft);
+          if (draft.trim() === '' || !Number.isFinite(n) || (min !== undefined && n < min)) {
+            setDraft(String(Number(value.toFixed(3))));
+          }
+        }}
+      />
+    </div>
+  );
+};
+
 export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
   theme,
   scene,
@@ -46,12 +120,24 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
   const [dslErrors, setDslErrors] = useState<DslDiagnostic[]>([]);
   const [selectedPreset, setSelectedPreset] = useState('');
   const [newObjType, setNewObjType] = useState<
-    'surface' | 'parametric' | 'plot' | 'levelset' | 'curve' | 'vectorfield' | 'complexFn'
+    | 'surface'
+    | 'parametric'
+    | 'plot'
+    | 'levelset'
+    | 'curve'
+    | 'vectorfield'
+    | 'complexFn'
+    | 'point'
+    | 'pole'
+    | 'contour'
   >('surface');
-  const [savedScenes, setSavedScenes] = useState<SavedSceneItem[]>(() => loadSavedScenes());
+  const [savedScenes, setSavedScenes] = useState<SavedSceneItem[]>(loadSavedScenes);
   const [saveName, setSaveName] = useState('');
+  const [shareStatus, setShareStatus] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const shareTimerRef = useRef<number | null>(null);
+  const { splitWidth, isResizing, onPointerDown, onKeyDown, onDoubleClick } = useSplitWidth();
 
   useEffect(() => {
     try {
@@ -60,6 +146,12 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
       // Ignore storage quota errors
     }
   }, [savedScenes]);
+
+  useEffect(() => {
+    return () => {
+      if (shareTimerRef.current) window.clearTimeout(shareTimerRef.current);
+    };
+  }, []);
 
   const applySceneFromUi = (next: SceneSpec) => {
     onSceneChange(next);
@@ -82,11 +174,12 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
 
   const handleAddObject = (kindOverride?: typeof newObjType) => {
     const kind = kindOverride ?? newObjType;
-    const id = `obj_${scene.objects.length + 1}`;
     let obj: SceneObject;
     if (kind === 'surface') {
+      const id = nextObjectId('S', scene.objects);
       obj = { kind: 'surface', id, expr: '\\sin(x) \\cdot \\cos(y)', color: '#e5a93c', visible: true };
     } else if (kind === 'parametric') {
+      const id = nextObjectId('T', scene.objects);
       obj = {
         kind: 'parametric',
         id,
@@ -101,8 +194,10 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
         visible: true,
       };
     } else if (kind === 'plot') {
+      const id = nextObjectId('f', scene.objects);
       obj = { kind: 'plot', id, expr: '\\sin(x) + 0.5\\cos(2x)', color: '#38bdf8', visible: true };
     } else if (kind === 'levelset') {
+      const id = nextObjectId('L', scene.objects);
       obj = {
         kind: 'levelset',
         id,
@@ -112,6 +207,7 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
         visible: true,
       };
     } else if (kind === 'curve') {
+      const id = nextObjectId('g', scene.objects);
       obj = {
         kind: 'curve',
         id,
@@ -124,16 +220,54 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
         visible: true,
       };
     } else if (kind === 'vectorfield') {
+      const id = nextObjectId('F', scene.objects);
       obj = { kind: 'vectorfield', id, fxExpr: '-y', fyExpr: 'x', color: '#38bdf8', visible: true };
+    } else if (kind === 'point') {
+      const id = nextObjectId('P', scene.objects);
+      obj = {
+        kind: 'point',
+        id,
+        x: 0,
+        y: 0,
+        z: scene.view === '3d' ? 0 : undefined,
+        label: id,
+        color: '#e5a93c',
+        visible: true,
+        draggable: true,
+      };
+    } else if (kind === 'pole') {
+      const id = nextObjectId('z', scene.objects);
+      obj = {
+        kind: 'pole',
+        id,
+        re: 0.6,
+        im: 0.6,
+        label: id,
+        color: '#22c55e',
+        visible: true,
+      };
+    } else if (kind === 'contour') {
+      const id = nextObjectId('C', scene.objects);
+      obj = {
+        kind: 'contour',
+        id,
+        shape: 'circle',
+        cx: 0,
+        cy: 0,
+        rx: 1.5,
+        ry: 1.5,
+        color: '#f43f5e',
+        visible: true,
+      };
     } else {
+      const id = nextObjectId('f', scene.objects);
       obj = { kind: 'complexFn', id, expr: '\\frac{1}{z^2 + 1}', visible: true, domainColoring: true };
     }
     applySceneFromUi({ ...scene, objects: [...scene.objects, obj] });
   };
 
   const handleAddParam = () => {
-    const idx = scene.params.length + 1;
-    const name = idx === 1 ? 'a' : `p_${idx}`;
+    const name = nextParamName(scene.params);
     applySceneFromUi({
       ...scene,
       params: [...scene.params, { name, value: 1, min: -5, max: 5, step: 0.1 }],
@@ -152,6 +286,25 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
     };
     setSavedScenes((prev) => [entry, ...prev]);
     setSaveName('');
+  };
+
+  const handleShareUrl = async () => {
+    const dsl = serializeSceneToDsl(scene);
+    const hash = encodeSceneToHash(dsl);
+    try {
+      window.history.replaceState(null, '', hash);
+      const url = `${window.location.origin}${window.location.pathname}${hash}`;
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setShareStatus('Link copiato');
+      } else {
+        setShareStatus('Link in barra URL');
+      }
+    } catch {
+      setShareStatus('Link aggiornato in URL');
+    }
+    if (shareTimerRef.current) window.clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = window.setTimeout(() => setShareStatus(''), 2500);
   };
 
   const handleExport = () => {
@@ -180,8 +333,24 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
     e.target.value = '';
   };
 
+  const updateRangeBound = (axis: 'x' | 'y' | 'z', boundIdx: 0 | 1, val: number) => {
+    const curr = scene.range[axis];
+    const nextTuple: [number, number] = boundIdx === 0 ? [val, curr[1]] : [curr[0], val];
+    if (nextTuple[1] <= nextTuple[0]) return;
+    applySceneFromUi({
+      ...scene,
+      range: {
+        ...scene.range,
+        [axis]: nextTuple,
+      },
+    });
+  };
+
   return (
-    <div className="workspace-body">
+    <div
+      className="workspace-body"
+      style={{ '--split-left-width': `${splitWidth}px` } as React.CSSProperties}
+    >
       <div className="mobile-pane-switch" role="group" aria-label="Pannello attivo su schermo piccolo">
         <button
           type="button"
@@ -293,6 +462,60 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
             <div role="tabpanel" aria-labelledby="tab-cards">
               <div className="object-card">
                 <div className="object-card-head">
+                  <strong>Intervallo assi</strong>
+                </div>
+                <div className="range-grid">
+                  <NumField
+                    id="range-xmin"
+                    label="x min"
+                    value={scene.range.x[0]}
+                    step={0.5}
+                    onCommit={(v) => updateRangeBound('x', 0, v)}
+                  />
+                  <NumField
+                    id="range-xmax"
+                    label="x max"
+                    value={scene.range.x[1]}
+                    step={0.5}
+                    onCommit={(v) => updateRangeBound('x', 1, v)}
+                  />
+                  <NumField
+                    id="range-ymin"
+                    label="y min"
+                    value={scene.range.y[0]}
+                    step={0.5}
+                    onCommit={(v) => updateRangeBound('y', 0, v)}
+                  />
+                  <NumField
+                    id="range-ymax"
+                    label="y max"
+                    value={scene.range.y[1]}
+                    step={0.5}
+                    onCommit={(v) => updateRangeBound('y', 1, v)}
+                  />
+                  {scene.view === '3d' && (
+                    <>
+                      <NumField
+                        id="range-zmin"
+                        label="z min"
+                        value={scene.range.z[0]}
+                        step={0.5}
+                        onCommit={(v) => updateRangeBound('z', 0, v)}
+                      />
+                      <NumField
+                        id="range-zmax"
+                        label="z max"
+                        value={scene.range.z[1]}
+                        step={0.5}
+                        onCommit={(v) => updateRangeBound('z', 1, v)}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="object-card">
+                <div className="object-card-head">
                   <strong>Nuovo elemento</strong>
                   <button type="button" className="ghost-btn" onClick={handleAddParam}>
                     + Slider
@@ -316,13 +539,96 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                     <option value="levelset">Curve di livello 2D f(x, y) = c</option>
                     <option value="curve">Curva parametrica (x(t), y(t), z(t))</option>
                     <option value="vectorfield">Campo vettoriale (F1, F2)</option>
+                    <option value="point">Punto marcato (x, y[, z])</option>
                     <option value="complexFn">Funzione complessa f(z)</option>
+                    <option value="pole">Polo complesso z_k</option>
+                    <option value="contour">Contorno chiuso C</option>
                   </select>
                   <button type="button" className="primary-btn" onClick={() => handleAddObject()}>
                     Aggiungi
                   </button>
                 </div>
               </div>
+
+              {scene.params.length > 0 && (
+                <div className="object-card">
+                  <div className="object-card-head">
+                    <strong>Parametri (Slider)</strong>
+                  </div>
+                  {scene.params.map((prm, pIdx) => (
+                    <div className="param-edit-row" key={prm.name}>
+                      <div className="object-card-head">
+                        <code>{prm.label ?? prm.name}</code>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Elimina parametro ${prm.name}`}
+                          onClick={() =>
+                            applySceneFromUi({
+                              ...scene,
+                              params: scene.params.filter((_, i) => i !== pIdx),
+                            })
+                          }
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                      <div className="range-grid">
+                        <NumField
+                          id={`param-min-${prm.name}`}
+                          label="min"
+                          value={prm.min}
+                          step={0.1}
+                          onCommit={(min) => {
+                            if (min >= prm.max) return;
+                            applySceneFromUi({
+                              ...scene,
+                              params: scene.params.map((p, i) =>
+                                i === pIdx
+                                  ? { ...p, min, value: Math.max(min, p.value) }
+                                  : p
+                              ),
+                            });
+                          }}
+                        />
+                        <NumField
+                          id={`param-max-${prm.name}`}
+                          label="max"
+                          value={prm.max}
+                          step={0.1}
+                          onCommit={(max) => {
+                            if (max <= prm.min) return;
+                            applySceneFromUi({
+                              ...scene,
+                              params: scene.params.map((p, i) =>
+                                i === pIdx
+                                  ? { ...p, max, value: Math.min(max, p.value) }
+                                  : p
+                              ),
+                            });
+                          }}
+                        />
+                        <NumField
+                          id={`param-step-${prm.name}`}
+                          label="step"
+                          value={prm.step}
+                          min={0.01}
+                          step={0.05}
+                          onCommit={(step) => {
+                            if (step <= 0) return;
+                            applySceneFromUi({
+                              ...scene,
+                              params: scene.params.map((p, i) =>
+                                i === pIdx ? { ...p, step } : p
+                              ),
+                            });
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {scene.objects.length === 0 ? (
                 <div className="empty-state-box">
@@ -362,6 +668,23 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                         {obj.kind.toUpperCase()} · {obj.id}
                       </strong>
                       <div className="inline-row">
+                        {'color' in obj && (
+                          <input
+                            type="color"
+                            aria-label={`Colore ${obj.id}`}
+                            className="color-swatch-input"
+                            value={/^#[0-9a-fA-F]{6}$/.test(obj.color) ? obj.color : '#38bdf8'}
+                            onChange={(e) => {
+                              const nextColor = e.target.value;
+                              applySceneFromUi({
+                                ...scene,
+                                objects: scene.objects.map((o, i) =>
+                                  i === idx && 'color' in o ? { ...o, color: nextColor } : o
+                                ),
+                              });
+                            }}
+                          />
+                        )}
                         <button
                           type="button"
                           className="icon-btn"
@@ -476,6 +799,7 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                             Livelli c (separati da virgola)
                           </label>
                           <input
+                            key={`${idx}-${obj.levels.join(',')}`}
                             id={`levels-${idx}`}
                             type="text"
                             className="text-input"
@@ -575,23 +899,120 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                     )}
 
                     {obj.kind === 'point' && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                        Coordinate: ({obj.x.toFixed(2)}, {obj.y.toFixed(2)}
-                        {obj.z !== undefined ? `, ${obj.z.toFixed(2)}` : ''})
+                      <div className="range-grid">
+                        <NumField
+                          id={`pt-x-${idx}`}
+                          label="x"
+                          value={obj.x}
+                          onCommit={(x) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, x } : o)),
+                            })
+                          }
+                        />
+                        <NumField
+                          id={`pt-y-${idx}`}
+                          label="y"
+                          value={obj.y}
+                          onCommit={(y) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, y } : o)),
+                            })
+                          }
+                        />
+                        {obj.z !== undefined && (
+                          <NumField
+                            id={`pt-z-${idx}`}
+                            label="z"
+                            value={obj.z}
+                            onCommit={(z) =>
+                              applySceneFromUi({
+                                ...scene,
+                                objects: scene.objects.map((o, i) => (i === idx ? { ...obj, z } : o)),
+                              })
+                            }
+                          />
+                        )}
                       </div>
                     )}
 
                     {obj.kind === 'pole' && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                        Polo complesso: {obj.re.toFixed(2)} {obj.im >= 0 ? '+' : '-'}{' '}
-                        {Math.abs(obj.im).toFixed(2)}i
+                      <div className="range-grid">
+                        <NumField
+                          id={`pole-re-${idx}`}
+                          label="Re"
+                          value={obj.re}
+                          onCommit={(re) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, re } : o)),
+                            })
+                          }
+                        />
+                        <NumField
+                          id={`pole-im-${idx}`}
+                          label="Im"
+                          value={obj.im}
+                          onCommit={(im) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, im } : o)),
+                            })
+                          }
+                        />
                       </div>
                     )}
 
                     {obj.kind === 'contour' && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                        Centro ({obj.cx.toFixed(2)}, {obj.cy.toFixed(2)}), raggi ({obj.rx.toFixed(2)},{' '}
-                        {obj.ry.toFixed(2)})
+                      <div className="range-grid">
+                        <NumField
+                          id={`ctr-cx-${idx}`}
+                          label="cx"
+                          value={obj.cx}
+                          onCommit={(cx) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, cx } : o)),
+                            })
+                          }
+                        />
+                        <NumField
+                          id={`ctr-cy-${idx}`}
+                          label="cy"
+                          value={obj.cy}
+                          onCommit={(cy) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, cy } : o)),
+                            })
+                          }
+                        />
+                        <NumField
+                          id={`ctr-rx-${idx}`}
+                          label="rx"
+                          value={obj.rx}
+                          min={0.05}
+                          onCommit={(rx) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, rx } : o)),
+                            })
+                          }
+                        />
+                        <NumField
+                          id={`ctr-ry-${idx}`}
+                          label="ry"
+                          value={obj.ry}
+                          min={0.05}
+                          onCommit={(ry) =>
+                            applySceneFromUi({
+                              ...scene,
+                              objects: scene.objects.map((o, i) => (i === idx ? { ...obj, ry } : o)),
+                            })
+                          }
+                        />
                       </div>
                     )}
                   </div>
@@ -692,17 +1113,28 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
           )}
         </div>
 
-        <div className="step-nav-footer">
-          <button type="button" className="ghost-btn" onClick={handleExport}>
-            Esporta .mmath
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Importa .mmath
-          </button>
+        <div className="step-nav-footer" style={{ flexWrap: 'wrap' }}>
+          <div className="inline-row" style={{ flexWrap: 'wrap' }}>
+            <button type="button" className="ghost-btn" onClick={handleExport}>
+              Esporta .mmath
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Importa .mmath
+            </button>
+            <button type="button" className="ghost-btn" onClick={handleShareUrl}>
+              <Share2 size={14} aria-hidden="true" />
+              Condividi link
+            </button>
+          </div>
+          {shareStatus && (
+            <span className="share-feedback" role="status" aria-live="polite">
+              {shareStatus}
+            </span>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -713,6 +1145,21 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
           />
         </div>
       </section>
+
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Ridimensiona pannelli"
+        aria-valuemin={300}
+        aria-valuemax={640}
+        aria-valuenow={splitWidth}
+        tabIndex={0}
+        className={`split-resizer ${isResizing ? 'resizing' : ''}`}
+        onPointerDown={onPointerDown}
+        onKeyDown={onKeyDown}
+        onDoubleClick={onDoubleClick}
+        title="Trascina per ridimensionare (doppio clic per ripristinare)"
+      />
 
       <div className={`split-right ${mobilePane === 'editor' ? 'mobile-hidden' : ''}`}>
         <SceneViewport

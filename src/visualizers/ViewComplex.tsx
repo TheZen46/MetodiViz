@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildParamScope, compileComplexSceneFn } from '../engine/dsl/runtime';
 import { ContourObject, PoleObject, SceneSpec } from '../engine/dsl/types';
 import { Complex, cAbs, cArg, formatComplex } from '../engine/math/complex';
+import { adaptPlotColor } from '../engine/math/colorPalettes';
 import {
   ComplexBounds,
   ComplexColorMode,
@@ -255,7 +256,8 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
     const mainContour = contours[0];
 
     for (const cObj of contours) {
-      ctx.strokeStyle = cObj.color;
+      const contourColor = adaptPlotColor(cObj.color, theme);
+      ctx.strokeStyle = contourColor;
       ctx.lineWidth = 3;
       ctx.beginPath();
       const segs = 120;
@@ -278,7 +280,7 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
         const sx = toScreenX(ax);
         const sy = toScreenY(ay);
         const ang = Math.atan2(-(ty / spanY), tx / spanX);
-        ctx.fillStyle = cObj.color;
+        ctx.fillStyle = contourColor;
         ctx.beginPath();
         ctx.moveTo(sx + 8 * Math.cos(ang), sy + 8 * Math.sin(ang));
         ctx.lineTo(sx - 6 * Math.cos(ang - 0.55), sy - 6 * Math.sin(ang - 0.55));
@@ -291,7 +293,7 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
       const hx = toScreenX(cObj.cx + cObj.rx);
       const hy = toScreenY(cObj.cy);
       ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = cObj.color;
+      ctx.strokeStyle = contourColor;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(hx, hy, 6.5, 0, Math.PI * 2);
@@ -303,7 +305,7 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
         cObj.id,
         toScreenX(cObj.cx + cObj.rx * 0.72) + 6,
         toScreenY(cObj.cy + cObj.ry * 0.72) - 6,
-        cObj.color
+        contourColor
       );
     }
 
@@ -320,7 +322,7 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
       if (inside && mainContour) {
         const ckRadius = Math.min(mainContour.rx, mainContour.ry) * 0.16;
         if (scene.overlay?.showCircles) {
-          ctx.strokeStyle = '#22c55e';
+          ctx.strokeStyle = adaptPlotColor('#22c55e', theme);
           ctx.lineWidth = 2;
           ctx.beginPath();
           const rxPx = Math.abs(toScreenX(p.re + ckRadius) - sx);
@@ -348,8 +350,8 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
           const ox = (nx / nLen) * 3;
           const oy = (ny / nLen) * 3;
 
-          ctx.strokeStyle = '#facc15';
-          ctx.lineWidth = 1.8;
+          ctx.strokeStyle = adaptPlotColor('#facc15', theme);
+          ctx.lineWidth = 1.9;
           ctx.beginPath();
           ctx.moveTo(x1 + ox, y1 + oy);
           ctx.lineTo(x2 + ox, y2 + oy);
@@ -360,10 +362,8 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
       }
 
       const poleColor = hasContour
-        ? inside
-          ? '#22c55e'
-          : '#f59e0b'
-        : p.color || (theme === 'dark' ? '#e5a93c' : '#9a4d08');
+        ? adaptPlotColor(inside ? '#22c55e' : '#f59e0b', theme)
+        : adaptPlotColor(p.color || (theme === 'dark' ? '#e5a93c' : '#9a4d08'), theme);
 
       // Pole marker with subtle halo
       ctx.save();
@@ -644,12 +644,29 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
           >
             Reset Vista
           </button>
+          <button
+            type="button"
+            className="viz-btn"
+            onClick={() => {
+              const canvas = canvasRef.current;
+              if (!canvas) return;
+              const a = document.createElement('a');
+              a.href = canvas.toDataURL('image/png');
+              a.download = 'metodiviz-complex.png';
+              a.click();
+            }}
+          >
+            Salva PNG
+          </button>
         </div>
       </div>
 
       <div className="viz-canvas-host" ref={hostRef}>
         <canvas
           ref={canvasRef}
+          style={{
+            cursor: tool === 'manipulate' ? (isDragging ? 'grabbing' : 'grab') : 'crosshair',
+          }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -679,6 +696,11 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
             {hasVisibleContour
               ? 'Trascina i poli (✕) dentro o fuori dal contorno C, oppure usa la maniglia bianca su C per ridimensionarlo'
               : 'Muovi il cursore sul piano complesso per ispezionare z e f(z), trascina per spostarti o usa la rotella per lo zoom'}
+          </div>
+        )}
+        {colorMode !== 'off' && (
+          <div className="complex-legend">
+            Fase arg(f): 0° rosso · 90° verde · 180° ciano · 270° viola | Modulo |f|: scuro = 0, chiaro = infinito
           </div>
         )}
       </div>

@@ -126,6 +126,10 @@ export function cCosh(z: Complex): Complex {
   };
 }
 
+export function cTanh(z: Complex): Complex {
+  return cDiv(cSinh(z), cCosh(z));
+}
+
 export function formatComplex(z: Complex, digits = 3): string {
   if (!Number.isFinite(z.re) || !Number.isFinite(z.im)) return 'NaN';
   const re = Math.abs(z.re) < 1e-9 ? 0 : z.re;

@@ -37,6 +37,22 @@ describe('latexParser & evaluator', () => {
     expect(val.im).toBeCloseTo(0, 6);
   });
 
+  it('supports conjugate \\bar / \\overline, tanh(z), atan2 and log10', () => {
+    const conjAst = parseLatex('\\bar{z} + \\overline{z^2 + 1}');
+    const res = evalComplex(conjAst, { z: { re: 1, im: 2 } });
+    // bar(1+2i) = 1-2i; conj((1+2i)^2 + 1) = conj(-2+4i) = -2-4i -> sum = -1 - 6i
+    expect(res.re).toBeCloseTo(-1, 6);
+    expect(res.im).toBeCloseTo(-6, 6);
+
+    const tanhAst = parseLatex('\\tanh(z)');
+    const tVal = evalComplex(tanhAst, { z: { re: 0.5, im: 0.3 } });
+    expect(Number.isFinite(tVal.re)).toBe(true);
+    expect(Number.isFinite(tVal.im)).toBe(true);
+
+    const realAst = parseLatex('\\operatorname{log10}(100) + \\operatorname{atan2}(1, 1)');
+    expect(evalReal(realAst, {})).toBeCloseTo(2 + Math.PI / 4, 6);
+  });
+
   it('returns clear errors on malformed LaTeX', () => {
     const bad1 = tryParseLatex('\\frac{x}{');
     expect(bad1.error).toBeTruthy();
