@@ -18,7 +18,14 @@ import {
   sampleNeutralColor,
   sampleSolidShadedColor,
 } from '../engine/math/colorPalettes';
-import { curvePointAndTangent, partialDerivatives2D, polygonalVertices } from '../engine/math/numerics';
+import {
+  Hessian2DResult,
+  curvePointAndTangent,
+  directionalDerivative2D,
+  hessian2D,
+  partialDerivatives2D,
+  polygonalVertices,
+} from '../engine/math/numerics';
 
 interface View3DProps {
   scene: SceneSpec;
@@ -37,12 +44,29 @@ interface ProbeInfo3D {
   sourceLabel: string;
 }
 
+interface TangentInfo3D {
+  x: number;
+  y: number;
+  z: number;
+  fx: number;
+  fy: number;
+  fxx: number;
+  fxy: number;
+  fyy: number;
+  det: number;
+  classification: Hessian2DResult['classification'];
+  maxTaylorErr: number;
+  fn: (x: number, y: number) => number;
+}
+
 interface SampledCartesianGrid {
   grid: number[][];
   xMin: number;
   xMax: number;
   yMin: number;
   yMax: number;
+  minZ: number;
+  maxZ: number;
 }
 
 const COLOR_MODE_3D_KEY = 'metodiviz.3dColorMode.v1';
@@ -147,6 +171,7 @@ function buildIndexedMesh(
 
 export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const miniCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const threeSceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -155,6 +180,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   const dynamicGroupRef = useRef<THREE.Group | null>(null);
   const tangentGroupRef = useRef<THREE.Group | null>(null);
   const sectionGroupRef = useRef<THREE.Group | null>(null);
+  const directionalGroupRef = useRef<THREE.Group | null>(null);
   const cartesianGridsRef = useRef<SampledCartesianGrid[]>([]);
   const surfaceMeshesRef = useRef<
     Array<{ mesh: THREE.Mesh; id: string; fn?: (x: number, y: number) => number }>
@@ -166,15 +192,13 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   const [colorMode, setColorMode] = useState<SurfaceColorMode>(loadSaved3DColorMode);
   const [showSection, setShowSection] = useState(false);
   const [sectionZ, setSectionZ] = useState(() => 0.5 * (scene.range.z[0] + scene.range.z[1]));
+  const [showTaylor2, setShowTaylor2] = useState(false);
+  const [showDirectional, setShowDirectional] = useState(false);
+  const [dirAngleDeg, setDirAngleDeg] = useState(45);
+  const [showMiniMap, setShowMiniMap] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeInfo3D | null>(null);
-  const [tangentInfo, setTangentInfo] = useState<{
-    x: number;
-    y: number;
-    z: number;
-    fx: number;
-    fy: number;
-  } | null>(null);
+  const [tangentInfo, setTangentInfo] = useState<TangentInfo3D | null>(null);
 
   const toolRef = useRef(tool);
   toolRef.current = tool;
@@ -182,6 +206,10 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
   onAddPointRef.current = onAddPoint;
 
   const scope = useMemo(() => buildParamScope(scene), [scene]);
+  const hasCartesianSurface = useMemo(
+    () => scene.objects.some((o) => o.kind === 'surface' && o.visible),
+    [scene.objects]
+  );
 
   useEffect(() => {
     try {
@@ -240,7 +268,6 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     controls.target.set(0, 0, 0);
     controlsRef.current = controls;
 
-    // Lights
     const amb = new THREE.AmbientLight(0xffffff, 0.72);
     const dir1 = new THREE.DirectionalLight(0xffffff, 0.85);
     dir1.position.set(6, -6, 10);
@@ -252,11 +279,13 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     const dynamicGroup = new THREE.Group();
     const tangentGroup = new THREE.Group();
     const sectionGroup = new THREE.Group();
-    threeScene.add(staticGroup, dynamicGroup, tangentGroup, sectionGroup);
+    const directionalGroup = new THREE.Group();
+    threeScene.add(staticGroup, dynamicGroup, tangentGroup, sectionGroup, directionalGroup);
     staticGroupRef.current = staticGroup;
     dynamicGroupRef.current = dynamicGroup;
     tangentGroupRef.current = tangentGroup;
     sectionGroupRef.current = sectionGroup;
+    directionalGroupRef.current = directionalGroup;
 
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -304,7 +333,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
 
     const handlePointerUp = (ev: PointerEvent) => {
       const dist = Math.hypot(ev.clientX - downPos.x, ev.clientY - downPos.y);
-      if (dist > 5) return; // Was a drag/orbit, not a click
+      if (dist > 5) return;
 
       const activeTool = toolRef.current;
       if (activeTool !== 'tangent' && activeTool !== 'addPoint') return;
@@ -318,13 +347,42 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         const hit = hits[0];
         const entry = surfaceMeshesRef.current.find((s) => s.mesh === hit.object);
         if (entry?.fn) {
-          const d = partialDerivatives2D(entry.fn, hit.point.x, hit.point.y);
+          const hx = hit.point.x;
+          const hy = hit.point.y;
+          const hz = hit.point.z;
+          const d = partialDerivatives2D(entry.fn, hx, hy);
+          const h2 = hessian2D(entry.fn, hx, hy);
+          let maxErr = 0;
+          const patchR = 0.6;
+          for (let ix = -5; ix <= 5; ix++) {
+            for (let iy = -5; iy <= 5; iy++) {
+              const dx = (patchR * ix) / 5;
+              const dy = (patchR * iy) / 5;
+              const fVal = entry.fn(hx + dx, hy + dy);
+              const t2Val =
+                hz +
+                d.fx * dx +
+                d.fy * dy +
+                0.5 * (h2.fxx * dx * dx + 2 * h2.fxy * dx * dy + h2.fyy * dy * dy);
+              if (Number.isFinite(fVal) && Number.isFinite(t2Val)) {
+                const diff = Math.abs(fVal - t2Val);
+                if (diff > maxErr) maxErr = diff;
+              }
+            }
+          }
           setTangentInfo({
-            x: hit.point.x,
-            y: hit.point.y,
-            z: hit.point.z,
+            x: hx,
+            y: hy,
+            z: hz,
             fx: d.fx,
             fy: d.fy,
+            fxx: h2.fxx,
+            fxy: h2.fxy,
+            fyy: h2.fyy,
+            det: h2.det,
+            classification: h2.classification,
+            maxTaylorErr: maxErr,
+            fn: entry.fn,
           });
         }
       } else if (activeTool === 'addPoint') {
@@ -372,6 +430,7 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       disposeGroupChildren(dynamicGroup);
       disposeGroupChildren(tangentGroup);
       disposeGroupChildren(sectionGroup);
+      disposeGroupChildren(directionalGroup);
       controls.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === container) {
@@ -448,6 +507,8 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
       const positions: number[] = [];
       const colors: number[] = [];
       const grid: number[][] = [];
+      let minZ = Number.POSITIVE_INFINITY;
+      let maxZ = Number.NEGATIVE_INFINITY;
 
       for (let iy = 0; iy <= segs; iy++) {
         const y = yMin + ((yMax - yMin) * iy) / segs;
@@ -461,6 +522,8 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           } else {
             z = Math.max(zMin * 2, Math.min(zMax * 2, z));
             row.push(z);
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
           }
           positions.push(x, y, z);
           const normZ = (z - zMin) / Math.max(1e-6, zMax - zMin);
@@ -470,7 +533,15 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         grid.push(row);
       }
 
-      cartesianGridsRef.current.push({ grid, xMin, xMax, yMin, yMax });
+      cartesianGridsRef.current.push({
+        grid,
+        xMin,
+        xMax,
+        yMin,
+        yMax,
+        minZ: Number.isFinite(minZ) ? minZ : zMin,
+        maxZ: Number.isFinite(maxZ) ? maxZ : zMax,
+      });
       const mesh = buildIndexedMesh(positions, colors, segs, segs, Boolean(surf.wireframe || wireframe));
       group.add(mesh);
       surfaceMeshesRef.current.push({ mesh, id: surf.id, fn });
@@ -561,7 +632,6 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         group.add(line);
         curveLinesRef.current.push({ line, id: cObj.id });
 
-        // Tangent vector at parameter s (if overlay requests it)
         const sVal = scope[cObj.showTangentAtParam ?? 's'];
         if (scene.overlay?.showTangentVector && Number.isFinite(sVal)) {
           const tClamped = Math.max(tMin, Math.min(tMax, sVal));
@@ -679,15 +749,16 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     }
   }, [showSection, sectionZ, scene, scope, theme, wireframe, colorMode]);
 
-  // Render Tangent Plane overlay when tangentInfo changes
+  // Render Tangent Plane T_1 and optional Taylor Order-2 Paraboloid T_2
   useEffect(() => {
     const tGroup = tangentGroupRef.current;
     if (!tGroup) return;
     disposeGroupChildren(tGroup);
     if (!tangentInfo) return;
 
-    const { x, y, z, fx, fy } = tangentInfo;
-    const size = 1.1;
+    const { x, y, z, fx, fy, fxx, fxy, fyy } = tangentInfo;
+    const [zMin, zMax] = scene.range.z;
+    const size = 1.05;
     const corners = [
       [-size, -size],
       [size, -size],
@@ -708,11 +779,37 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
     const planeMat = new THREE.MeshBasicMaterial({
       color: markerColor,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     tGroup.add(new THREE.Mesh(planeGeo, planeMat));
+
+    if (showTaylor2) {
+      const segs = 20;
+      const tPos: number[] = [];
+      const tCol: number[] = [];
+      const baseRgb = theme === 'dark' ? [0.18, 0.83, 0.75] : [0.05, 0.58, 0.53];
+      for (let iy = 0; iy <= segs; iy++) {
+        const dy = -size + (2 * size * iy) / segs;
+        for (let ix = 0; ix <= segs; ix++) {
+          const dx = -size + (2 * size * ix) / segs;
+          let z2 =
+            z + fx * dx + fy * dy + 0.5 * (fxx * dx * dx + 2 * fxy * dx * dy + fyy * dy * dy);
+          if (!Number.isFinite(z2)) z2 = z;
+          z2 = Math.max(zMin * 2, Math.min(zMax * 2, z2));
+          tPos.push(x + dx, y + dy, z2);
+          tCol.push(baseRgb[0], baseRgb[1], baseRgb[2]);
+        }
+      }
+      const patchMesh = buildIndexedMesh(tPos, tCol, segs, segs, false);
+      const patchMat = patchMesh.material as THREE.MeshPhongMaterial;
+      patchMat.opacity = 0.45;
+      tGroup.add(patchMesh);
+      const wireMesh = buildIndexedMesh(tPos, tCol, segs, segs, true);
+      (wireMesh.material as THREE.MeshPhongMaterial).opacity = 0.55;
+      tGroup.add(wireMesh);
+    }
 
     const dot = new THREE.Mesh(
       new THREE.SphereGeometry(0.08, 16, 16),
@@ -746,7 +843,184 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         )
       );
     }
-  }, [tangentInfo, theme]);
+  }, [tangentInfo, showTaylor2, theme, scene.range.z]);
+
+  // Directional derivative vertical slice along v = (cos theta, sin theta)
+  const directionalStats = useMemo(() => {
+    if (!showDirectional) return null;
+    const entry = surfaceMeshesRef.current.find((s) => s.fn);
+    if (!entry?.fn) return null;
+    const x0 = tangentInfo ? tangentInfo.x : 0.5 * (scene.range.x[0] + scene.range.x[1]);
+    const y0 = tangentInfo ? tangentInfo.y : 0.5 * (scene.range.y[0] + scene.range.y[1]);
+    const theta = (dirAngleDeg * Math.PI) / 180;
+    const vx = Math.cos(theta);
+    const vy = Math.sin(theta);
+    const dv = directionalDerivative2D(entry.fn, x0, y0, theta);
+    const grad = partialDerivatives2D(entry.fn, x0, y0);
+    const gradDot = grad.fx * vx + grad.fy * vy;
+    return { x0, y0, theta, vx, vy, dv, gradDot };
+  }, [showDirectional, dirAngleDeg, tangentInfo, scene, scope]);
+
+  useEffect(() => {
+    const dirGroup = directionalGroupRef.current;
+    if (!dirGroup) return;
+    disposeGroupChildren(dirGroup);
+    if (!showDirectional || !directionalStats) return;
+
+    const entry = surfaceMeshesRef.current.find((s) => s.fn);
+    if (!entry?.fn) return;
+    const { x0, y0, vx, vy, dv } = directionalStats;
+    const [xMin, xMax] = scene.range.x;
+    const [yMin, yMax] = scene.range.y;
+    const [zMin, zMax] = scene.range.z;
+    const halfLen = 0.45 * Math.min(xMax - xMin, yMax - yMin);
+
+    const p0 = new THREE.Vector3(x0 - halfLen * vx, y0 - halfLen * vy, zMin);
+    const p1 = new THREE.Vector3(x0 + halfLen * vx, y0 + halfLen * vy, zMin);
+    const p2 = new THREE.Vector3(x0 + halfLen * vx, y0 + halfLen * vy, zMax);
+    const p3 = new THREE.Vector3(x0 - halfLen * vx, y0 - halfLen * vy, zMax);
+
+    const sliceGeo = new THREE.BufferGeometry().setFromPoints([p0, p1, p2, p0, p2, p3]);
+    const sliceMat = new THREE.MeshBasicMaterial({
+      color: theme === 'dark' ? 0xa78bfa : 0x6d28d9,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    dirGroup.add(new THREE.Mesh(sliceGeo, sliceMat));
+
+    const curvePts: THREE.Vector3[] = [];
+    const samples = 80;
+    for (let i = 0; i <= samples; i++) {
+      const t = -halfLen + (2 * halfLen * i) / samples;
+      const px = x0 + t * vx;
+      const py = y0 + t * vy;
+      const pz = entry.fn(px, py);
+      if (Number.isFinite(pz)) {
+        const cz = Math.max(zMin * 2, Math.min(zMax * 2, pz));
+        curvePts.push(new THREE.Vector3(px, py, cz + 0.01));
+      }
+    }
+    if (curvePts.length >= 2) {
+      const cGeo = new THREE.BufferGeometry().setFromPoints(curvePts);
+      const cMat = new THREE.LineBasicMaterial({ color: theme === 'dark' ? 0x38bdf8 : 0x0369a1 });
+      dirGroup.add(new THREE.Line(cGeo, cMat));
+    }
+
+    const z0 = entry.fn(x0, y0);
+    if (Number.isFinite(z0) && Number.isFinite(dv)) {
+      const origin = new THREE.Vector3(x0, y0, z0 + 0.01);
+      const dirVec = new THREE.Vector3(vx, vy, dv);
+      const arrowLen = Math.min(1.5, Math.max(0.5, dirVec.length()));
+      dirGroup.add(
+        new THREE.ArrowHelper(
+          dirVec.normalize(),
+          origin,
+          arrowLen,
+          theme === 'dark' ? 0xfacc15 : 0x9a4d08,
+          0.18,
+          0.09
+        )
+      );
+    }
+  }, [showDirectional, directionalStats, scene, scope, wireframe, colorMode, theme]);
+
+  // Synchronized 2D Contour Mini-Map
+  useEffect(() => {
+    if (!showMiniMap) return;
+    const canvas = miniCanvasRef.current;
+    const entry = cartesianGridsRef.current[0];
+    if (!canvas || !entry) return;
+
+    const size = 200;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    canvas.style.width = `${size}px`;
+    canvas.style.height = `${size}px`;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const spanX = Math.max(1e-6, entry.xMax - entry.xMin);
+    const spanY = Math.max(1e-6, entry.yMax - entry.yMin);
+    const sx = (x: number) => ((x - entry.xMin) / spanX) * size;
+    const sy = (y: number) => size - ((y - entry.yMin) / spanY) * size;
+
+    ctx.fillStyle = theme === 'dark' ? '#1a1d22' : '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle axes
+    ctx.strokeStyle = theme === 'dark' ? 'rgba(226,232,240,0.22)' : 'rgba(15,23,42,0.20)';
+    ctx.lineWidth = 1;
+    if (entry.xMin <= 0 && entry.xMax >= 0) {
+      ctx.beginPath();
+      ctx.moveTo(sx(0), 0);
+      ctx.lineTo(sx(0), size);
+      ctx.stroke();
+    }
+    if (entry.yMin <= 0 && entry.yMax >= 0) {
+      ctx.beginPath();
+      ctx.moveTo(0, sy(0));
+      ctx.lineTo(size, sy(0));
+      ctx.stroke();
+    }
+
+    // 7 level curves across [minZ, maxZ]
+    const spanZ = Math.max(1e-4, entry.maxZ - entry.minZ);
+    ctx.strokeStyle = theme === 'dark' ? 'rgba(56, 189, 248, 0.72)' : 'rgba(14, 116, 144, 0.78)';
+    ctx.lineWidth = 1.25;
+    for (let k = 1; k <= 7; k++) {
+      const level = entry.minZ + (spanZ * k) / 8;
+      const segs = extractLevelSegments2D(
+        entry.grid,
+        entry.xMin,
+        entry.xMax,
+        entry.yMin,
+        entry.yMax,
+        level
+      );
+      if (segs.length === 0) continue;
+      ctx.beginPath();
+      for (const s of segs) {
+        ctx.moveTo(sx(s.x1), sy(s.y1));
+        ctx.lineTo(sx(s.x2), sy(s.y2));
+      }
+      ctx.stroke();
+    }
+
+    // Highlight active section level z = sectionZ
+    if (showSection) {
+      const secSegs = extractLevelSegments2D(
+        entry.grid,
+        entry.xMin,
+        entry.xMax,
+        entry.yMin,
+        entry.yMax,
+        sectionZ
+      );
+      if (secSegs.length > 0) {
+        ctx.strokeStyle = theme === 'dark' ? '#e5a93c' : '#9a4d08';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (const s of secSegs) {
+          ctx.moveTo(sx(s.x1), sy(s.y1));
+          ctx.lineTo(sx(s.x2), sy(s.y2));
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Active tangent point
+    if (tangentInfo) {
+      ctx.fillStyle = theme === 'dark' ? '#facc15' : '#9a4d08';
+      ctx.beginPath();
+      ctx.arc(sx(tangentInfo.x), sy(tangentInfo.y), 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }, [showMiniMap, scene, scope, theme, colorMode, wireframe, showSection, sectionZ, tangentInfo]);
 
   const setPresetCamera = (preset: '3d' | 'xy' | 'xz' | 'yz') => {
     const cam = cameraRef.current;
@@ -804,6 +1078,20 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           >
             Piano Tangente
           </button>
+          {hasCartesianSurface && (
+            <button
+              type="button"
+              className="viz-btn"
+              aria-pressed={showTaylor2}
+              onClick={() => {
+                setShowTaylor2((v) => !v);
+                if (!tangentInfo) setTool('tangent');
+              }}
+              title="Mostra anche il paraboloide quadratico di Taylor al 2° ordine nel punto selezionato"
+            >
+              Taylor 2° ord.
+            </button>
+          )}
           {onAddPoint && (
             <button
               type="button"
@@ -838,6 +1126,28 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
           >
             Sezione z=c
           </button>
+          {hasCartesianSurface && (
+            <button
+              type="button"
+              className="viz-btn"
+              aria-pressed={showDirectional}
+              onClick={() => setShowDirectional((d) => !d)}
+              title="Taglia la superficie lungo una direzione ruotabile v = (cos θ, sin θ)"
+            >
+              Derivata v
+            </button>
+          )}
+          {hasCartesianSurface && (
+            <button
+              type="button"
+              className="viz-btn"
+              aria-pressed={showMiniMap}
+              onClick={() => setShowMiniMap((m) => !m)}
+              title="Affianca la mappa 2D delle curve di livello f(x,y) = c"
+            >
+              Mappa 2D
+            </button>
+          )}
           {tangentInfo && (
             <button type="button" className="viz-btn" onClick={() => setTangentInfo(null)}>
               Pulisci Tangente
@@ -888,12 +1198,51 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
         </div>
       )}
 
+      {showDirectional && (
+        <div className="viz-subbar">
+          <label htmlFor="dir-angle-slider">
+            Direzione θ = {dirAngleDeg}° (v = ({Math.cos((dirAngleDeg * Math.PI) / 180).toFixed(2)},{' '}
+            {Math.sin((dirAngleDeg * Math.PI) / 180).toFixed(2)}))
+            <input
+              id="dir-angle-slider"
+              type="range"
+              min={0}
+              max={360}
+              step={5}
+              value={dirAngleDeg}
+              onChange={(e) => setDirAngleDeg(Number(e.target.value))}
+            />
+            {directionalStats && (
+              <span>
+                ∂_v f ={' '}
+                <strong>
+                  {Number.isFinite(directionalStats.dv) ? directionalStats.dv.toFixed(3) : 'NaN'}
+                </strong>{' '}
+                | ∇f · v ={' '}
+                <strong>
+                  {Number.isFinite(directionalStats.gradDot)
+                    ? directionalStats.gradDot.toFixed(3)
+                    : 'NaN'}
+                </strong>
+              </span>
+            )}
+          </label>
+        </div>
+      )}
+
       {webglError ? (
         <div className="viz-error-box" role="alert">
           <strong>Vista 3D non disponibile:</strong> {webglError}
         </div>
       ) : (
-        <div className="viz-canvas-host" ref={containerRef} />
+        <div className="viz-canvas-host" ref={containerRef}>
+          {showMiniMap && hasCartesianSurface && (
+            <div className="mini-contour-card" aria-label="Mappa 2D delle curve di livello">
+              <div className="mini-contour-head">Curve di livello f(x,y)</div>
+              <canvas ref={miniCanvasRef} />
+            </div>
+          )}
+        </div>
       )}
 
       <div className="viz-hud">
@@ -918,6 +1267,13 @@ export const View3D: React.FC<View3DProps> = ({ scene, theme, onAddPoint }) => {
             Piano tangente in ({tangentInfo.x.toFixed(2)}, {tangentInfo.y.toFixed(2)}): z ={' '}
             {tangentInfo.z.toFixed(2)} + ({tangentInfo.fx.toFixed(2)})(x - {tangentInfo.x.toFixed(2)}) + (
             {tangentInfo.fy.toFixed(2)})(y - {tangentInfo.y.toFixed(2)})
+            {showTaylor2 && (
+              <span>
+                {' '}
+                | det H = {tangentInfo.det.toFixed(2)} ({tangentInfo.classification}) | max|f - T₂| ≈{' '}
+                {tangentInfo.maxTaylorErr.toFixed(3)}
+              </span>
+            )}
           </div>
         )}
       </div>

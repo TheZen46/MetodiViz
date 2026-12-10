@@ -472,3 +472,84 @@ export function hessian2D(
   }
   return { fxx, fxy, fyy, det, trace, classification };
 }
+
+export function directionalDerivative2D(
+  fn: (x: number, y: number) => number,
+  x: number,
+  y: number,
+  theta: number,
+  h = 1e-4
+): number {
+  const vx = Math.cos(theta);
+  const vy = Math.sin(theta);
+  return (fn(x + h * vx, y + h * vy) - fn(x - h * vx, y - h * vy)) / (2 * h);
+}
+
+export function fourierL2Error(
+  fn: (x: number) => number,
+  a0: number,
+  ak: number[],
+  bk: number[],
+  samples = 256
+): number {
+  const n = Math.max(16, samples);
+  const dx = (2 * Math.PI) / n;
+  let sumSq = 0;
+  for (let i = 0; i < n; i++) {
+    const x = -Math.PI + (i + 0.5) * dx;
+    const diff = fn(x) - evaluateFourierPartialSum(a0, ak, bk, x);
+    if (Number.isFinite(diff)) sumSq += diff * diff * dx;
+  }
+  return Math.sqrt(sumSq / (2 * Math.PI));
+}
+
+export interface Darboux1DRect {
+  x0: number;
+  x1: number;
+  minY: number;
+  maxY: number;
+}
+
+export function darboux1D(
+  fn: (x: number) => number,
+  a: number,
+  b: number,
+  n: number
+): { lower: number; upper: number; midpoint: number; rects: Darboux1DRect[] } {
+  const parts = Math.max(1, Math.min(80, Math.round(n)));
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  const dx = (hi - lo) / parts;
+  if (dx <= 1e-9) {
+    return { lower: 0, upper: 0, midpoint: 0, rects: [] };
+  }
+
+  const rects: Darboux1DRect[] = [];
+  let lower = 0;
+  let upper = 0;
+  let midpoint = 0;
+  const subSamples = 6;
+
+  for (let i = 0; i < parts; i++) {
+    const x0 = lo + i * dx;
+    const x1 = x0 + dx;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (let s = 0; s <= subSamples; s++) {
+      const y = fn(x0 + (dx * s) / subSamples);
+      if (Number.isFinite(y)) {
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    const midY = fn((x0 + x1) / 2);
+    if (!Number.isFinite(minY)) minY = 0;
+    if (!Number.isFinite(maxY)) maxY = 0;
+    rects.push({ x0, x1, minY, maxY });
+    lower += minY * dx;
+    upper += maxY * dx;
+    midpoint += (Number.isFinite(midY) ? midY : 0) * dx;
+  }
+
+  return { lower, upper, midpoint, rects };
+}

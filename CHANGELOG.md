@@ -2,6 +2,24 @@
 
 Tutte le modifiche rilevanti al progetto vengono documentate in questo file.
 
+## 0.6.0 (2026-12-10)
+
+Auto-aggiornatore con conferma dell'utente e preservazione garantita di dati e bozze Sandbox.
+
+### Aggiunto
+- Controllo automatico degli aggiornamenti all'avvio tramite middleware locale Vite (`/api/updater/check` e `/api/updater/apply`, attivo sia in `dev` sia in `preview`) con fallback read-only sulle API GitHub.
+- Finestra modale `UpdateModal` con note di versione, scelta esplicita dell'utente (`Aggiorna ora`, `Non ora`, `Salta questa versione`) e controllo manuale dalla barra superiore o via `npm run update`.
+- Protezione dei dati durante gli aggiornamenti: salvataggio automatico continuo della bozza aperta in Sandbox (`metodiviz.sandboxDraft.v1` e `metodiviz.activeMode.v1`), snapshot in `sessionStorage` prima del reload e backup completo su `.metodiviz-user-data/pre-update-backup.json` (ignorato da Git) prima di `git pull --ff-only`.
+
+## 0.5.0 (2026-12-10)
+
+Suite didattica completa: analisi locale 3D/2D/complessa, preparazione esame orale e strumenti avanzati Sandbox.
+
+### Aggiunto
+- **Pacchetto A (Didattica e matematica)**: approssimazione di Taylor al 2° ordine (`Taylor 2° ord.`) e sezione verticale direzionale ruotabile (`Derivata v` con calcolo live di `directionalDerivative2D`) + mini-mappa 2D delle curve di livello (`Mappa 2D`) in `View3D`; spettro armonico, errore `L²` (`fourierL2Error`), 4 segnali di test e rettangoli di Darboux 1D (`darboux1D`, `Integrale [a,b]`) in `View2D`; griglia trasformata `w = f(z)` (`Griglia f(z)`) in `ViewComplex`; quattro nuovi laboratori da lavagna (`L6` Taylor 2D, `L7` Schwarz/Peano, `L8` Olomorfia conforme, `L9` Singolarità isolate).
+- **Pacchetto B (Esame orale e studio)**: estrazione casuale per simulazione orale (`Estrai orale`) con timer dedicato e modalità lavagna, 3 livelli di preparazione (`Da rivedere`, `Quasi`, `Pronta` in `metodiviz.mastery.v1` con migrazione da `v1` legacy), grafo interattivo delle dipendenze tra i 18 teoremi (`DependencyGraphModal`), note personali per dimostrazione (`metodiviz.notes.v1`) ed esportazione/importazione di backup completo `.json` (`studyModel.ts`).
+- **Pacchetto C (Sandbox e produttività)**: editor visivo `+ Misura`, cronologia Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), barra snippet rapidi `Simboli` su `MathLatexInput`, esportazione vettoriale SVG (`svgExport.ts`) per `2D` e `Complesso`, modalità `Schermo intero` (`F` / `Esc`), modale scorciatoie (`?`) e foglio stile `@media print` per stampa/PDF pulita.
+
 ## 0.4.0 (2026-12-10)
 
 Ottimizzazione colori e contrasto, sezioni 3D estratte, controlli Sandbox completi e miglioramento UX.

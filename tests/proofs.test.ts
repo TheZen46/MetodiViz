@@ -4,11 +4,11 @@ import { evaluateSceneMeasures } from '../src/engine/dsl/runtime';
 import { ALL_PROOFS, PILOT_PROOFS } from '../src/proofs/catalog';
 import { EXAM_LABS } from '../src/proofs/labs';
 
-describe('Course Proofs Catalog (All 18 Proofs + 5 Labs)', () => {
-  it('lists all 18 proofs and 5 exam labs ready', () => {
+describe('Course Proofs Catalog (All 18 Proofs + 9 Labs)', () => {
+  it('lists all 18 proofs and 9 exam labs ready', () => {
     expect(ALL_PROOFS.length).toBe(18);
     expect(PILOT_PROOFS.length).toBe(18);
-    expect(EXAM_LABS.length).toBe(5);
+    expect(EXAM_LABS.length).toBe(9);
   });
 
   it('renders all KaTeX formulas in all 18 proofs and 5 labs without errors and evaluates live measures', () => {

@@ -10,6 +10,7 @@ import {
   renderDomainColoringBuffer,
 } from '../engine/math/domainColoring';
 import { isInsideEllipse } from '../engine/math/numerics';
+import { exportComplexToSvg } from '../engine/math/svgExport';
 
 const COMPLEX_COLOR_STORAGE_KEY = 'metodiviz.complexColorMode.v1';
 
@@ -58,6 +59,7 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
 
   const [tool, setTool] = useState<ToolComplex>('manipulate');
   const [colorMode, setColorMode] = useState<ComplexColorMode>(loadSavedColorMode);
+  const [showConformalGrid, setShowConformalGrid] = useState(false);
   const [cam, setCam] = useState<ComplexBounds>(() => ({
     xMin: scene.range.x[0],
     xMax: scene.range.x[1],
@@ -393,7 +395,77 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
         : (p.label ?? p.id);
       drawHaloText(labelText, sx + 10, sy - 6, theme === 'dark' ? '#f8fafc' : '#0f172a');
     }
-  }, [scene, cam, theme, colorMode, complexFn, isDragging]);
+
+    // Conformal transformed grid w = f(z) overlay
+    if (showConformalGrid && complexFn) {
+      const gridVals = [-1.5, -1.0, -0.5, 0, 0.5, 1.0, 1.5];
+      const steps = 64;
+      const minG = -1.5;
+      const maxG = 1.5;
+      const maxJump = spanX * 0.45;
+      const traceLine = (isVert: boolean, fixed: number, color: string) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        let prevW: Complex | null = null;
+        for (let i = 0; i <= steps; i++) {
+          const t = minG + ((maxG - minG) * i) / steps;
+          const zPt: Complex = isVert ? { re: fixed, im: t } : { re: t, im: fixed };
+          const wPt = complexFn(zPt);
+          if (!Number.isFinite(wPt.re) || !Number.isFinite(wPt.im) || cAbs(wPt) > 40) {
+            prevW = null;
+            continue;
+          }
+          if (prevW && Math.hypot(wPt.re - prevW.re, wPt.im - prevW.im) > maxJump) {
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(toScreenX(wPt.re), toScreenY(wPt.im));
+          } else if (!prevW) {
+            ctx.moveTo(toScreenX(wPt.re), toScreenY(wPt.im));
+          } else {
+            ctx.lineTo(toScreenX(wPt.re), toScreenY(wPt.im));
+          }
+          prevW = wPt;
+        }
+        ctx.stroke();
+      };
+
+      const colRe = adaptPlotColor('#38bdf8', theme);
+      const colIm = adaptPlotColor('#34d399', theme);
+      for (const gv of gridVals) {
+        traceLine(true, gv, colRe);
+        traceLine(false, gv, colIm);
+      }
+
+      if (probe) {
+        const halfSq = 0.14;
+        const corners: Complex[] = [];
+        for (let i = 0; i <= 24; i++) {
+          const t = i / 6;
+          let zPt: Complex;
+          if (t < 1) zPt = { re: probe.z.re - halfSq + 2 * halfSq * t, im: probe.z.im - halfSq };
+          else if (t < 2) zPt = { re: probe.z.re + halfSq, im: probe.z.im - halfSq + 2 * halfSq * (t - 1) };
+          else if (t < 3) zPt = { re: probe.z.re + halfSq - 2 * halfSq * (t - 2), im: probe.z.im + halfSq };
+          else zPt = { re: probe.z.re - halfSq, im: probe.z.im + halfSq - 2 * halfSq * (t - 3) };
+          const wPt = complexFn(zPt);
+          if (Number.isFinite(wPt.re) && Number.isFinite(wPt.im) && cAbs(wPt) <= 40) {
+            corners.push(wPt);
+          }
+        }
+        if (corners.length >= 4) {
+          ctx.strokeStyle = adaptPlotColor('#facc15', theme);
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          corners.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(toScreenX(pt.re), toScreenY(pt.im));
+            else ctx.lineTo(toScreenX(pt.re), toScreenY(pt.im));
+          });
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+    }
+  }, [scene, cam, theme, colorMode, complexFn, isDragging, showConformalGrid, probe]);
 
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -633,6 +705,15 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
           <button
             type="button"
             className="viz-btn"
+            aria-pressed={showConformalGrid}
+            onClick={() => setShowConformalGrid((v) => !v)}
+            title="Disegna l'immagine trasformata w = f(z) della griglia cartesiana [-1.5, 1.5]²"
+          >
+            Griglia f(z)
+          </button>
+          <button
+            type="button"
+            className="viz-btn"
             onClick={() =>
               setCam({
                 xMin: scene.range.x[0],
@@ -657,6 +738,22 @@ export const ViewComplex: React.FC<ViewComplexProps> = ({
             }}
           >
             Salva PNG
+          </button>
+          <button
+            type="button"
+            className="viz-btn"
+            onClick={() => {
+              const svg = exportComplexToSvg(scene, theme, 900, 560);
+              const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'metodiviz-complex.svg';
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            Salva SVG
           </button>
         </div>
       </div>

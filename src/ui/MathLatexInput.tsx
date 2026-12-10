@@ -10,6 +10,16 @@ function ensureMathliveConfigured() {
   mathliveConfigured = true;
 }
 
+const SNIPPETS: Array<{ label: string; latex: string }> = [
+  { label: 'a/b', latex: '\\frac{}{}' },
+  { label: '√', latex: '\\sqrt{}' },
+  { label: '∑', latex: '\\sum_{k=1}^{N}' },
+  { label: 'z̄', latex: '\\bar{z}' },
+  { label: 'π', latex: '\\pi' },
+  { label: 'e^{iz}', latex: 'e^{iz}' },
+  { label: 'x²+y²', latex: 'x^2 + y^2' },
+];
+
 interface MathLatexInputProps {
   label?: string;
   value: string;
@@ -26,10 +36,12 @@ export const MathLatexInput: React.FC<MathLatexInputProps> = ({
   const inputId = useId();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const mfRef = useRef<MathfieldElement | null>(null);
+  const rawInputRef = useRef<HTMLInputElement | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   const [rawMode, setRawMode] = useState(false);
+  const [showSnippets, setShowSnippets] = useState(false);
 
   const parseCheck = useMemo(() => tryParseLatex(value), [value]);
 
@@ -70,6 +82,26 @@ export const MathLatexInput: React.FC<MathLatexInputProps> = ({
     }
   }, [value, rawMode]);
 
+  const handleInsertSnippet = (snippetLatex: string) => {
+    if (rawMode && rawInputRef.current) {
+      const el = rawInputRef.current;
+      const start = el.selectionStart ?? value.length;
+      const end = el.selectionEnd ?? value.length;
+      const next = value.slice(0, start) + snippetLatex + value.slice(end);
+      onChange(next);
+      el.focus();
+      return;
+    }
+    const mf = mfRef.current;
+    if (mf && typeof mf.executeCommand === 'function') {
+      mf.focus();
+      mf.executeCommand(['insert', snippetLatex]);
+      onChange(mf.value);
+      return;
+    }
+    onChange(`${value}${snippetLatex}`);
+  };
+
   return (
     <div className="math-input-wrap">
       <div className="math-input-header">
@@ -84,6 +116,14 @@ export const MathLatexInput: React.FC<MathLatexInputProps> = ({
           <button
             type="button"
             className="viz-btn"
+            aria-pressed={showSnippets}
+            onClick={() => setShowSnippets((s) => !s)}
+          >
+            Simboli
+          </button>
+          <button
+            type="button"
+            className="viz-btn"
             aria-pressed={rawMode}
             onClick={() => setRawMode((m) => !m)}
           >
@@ -92,9 +132,26 @@ export const MathLatexInput: React.FC<MathLatexInputProps> = ({
         </div>
       </div>
 
+      {showSnippets && (
+        <div className="snippet-bar" role="group" aria-label="Inserimento rapido simboli LaTeX">
+          {SNIPPETS.map((sn) => (
+            <button
+              key={sn.label}
+              type="button"
+              className="viz-btn"
+              onClick={() => handleInsertSnippet(sn.latex)}
+              title={`Inserisci ${sn.latex}`}
+            >
+              {sn.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className={`math-input-box ${parseCheck.error ? 'invalid' : ''}`}>
         {rawMode ? (
           <input
+            ref={rawInputRef}
             id={inputId}
             type="text"
             className="raw-latex-input"

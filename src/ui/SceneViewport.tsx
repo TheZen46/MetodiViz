@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { Maximize2, Minimize2, Pause, Play } from 'lucide-react';
 import { evaluateSceneMeasures } from '../engine/dsl/runtime';
 import { SceneSpec } from '../engine/dsl/types';
 import { View2D } from '../visualizers/View2D';
@@ -23,6 +23,7 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
 }) => {
   const measures = useMemo(() => evaluateSceneMeasures(scene), [scene]);
   const [playingParam, setPlayingParam] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const dirRef = useRef<Record<string, 1 | -1>>({});
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
@@ -38,6 +39,42 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
   useEffect(() => {
     setPlayingParam(null);
   }, [scene.view]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'MATH-FIELD' ||
+          target.getAttribute('role') === 'separator');
+
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+        return;
+      }
+      if (isEditable) return;
+
+      if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setIsFullscreen((v) => !v);
+      } else if (
+        e.key === ' ' &&
+        !e.repeat &&
+        target?.tagName !== 'BUTTON' &&
+        target?.tagName !== 'A' &&
+        sceneRef.current.params.length > 0
+      ) {
+        e.preventDefault();
+        const firstName = sceneRef.current.params[0].name;
+        setPlayingParam((curr) => (curr === firstName ? null : firstName));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullscreen]);
 
   useEffect(() => {
     if (!playingParam) return;
@@ -142,7 +179,7 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
   };
 
   return (
-    <>
+    <div className={`viewport-shell ${isFullscreen ? 'is-fullscreen' : ''}`}>
       <div className="viz-stage">
         {scene.view === '3d' && (
           <View3D
@@ -170,63 +207,67 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
         )}
       </div>
 
-      {(scene.params.length > 0 || measures.length > 0 || onResetScene) && (
-        <div className="bottom-controls-dock">
-          {scene.params.length > 0 && (
-            <div className="sliders-row">
-              {scene.params.map((p) => {
-                const sliderId = `param-slider-${p.name}`;
-                const isPlaying = playingParam === p.name;
-                return (
-                  <div className="slider-chip" key={p.name}>
-                    <div className="slider-chip-head">
-                      <label htmlFor={sliderId}>{p.label ?? p.name}</label>
-                      <div className="inline-row">
-                        <span className="slider-value">
-                          {Number.isInteger(p.step) ? p.value : p.value.toFixed(2)}
-                        </span>
-                        <button
-                          type="button"
-                          className="slider-play-btn"
-                          aria-pressed={isPlaying}
-                          aria-label={isPlaying ? `Ferma animazione ${p.label ?? p.name}` : `Anima ${p.label ?? p.name}`}
-                          title={isPlaying ? 'Pausa animazione' : 'Anima parametro'}
-                          onClick={() => setPlayingParam((curr) => (curr === p.name ? null : p.name))}
-                        >
-                          {isPlaying ? (
-                            <Pause size={12} aria-hidden="true" />
-                          ) : (
-                            <Play size={12} aria-hidden="true" />
-                          )}
-                        </button>
-                      </div>
+      <div className="bottom-controls-dock">
+        {scene.params.length > 0 && (
+          <div className="sliders-row">
+            {scene.params.map((p) => {
+              const sliderId = `param-slider-${p.name}`;
+              const isPlaying = playingParam === p.name;
+              return (
+                <div className="slider-chip" key={p.name}>
+                  <div className="slider-chip-head">
+                    <label htmlFor={sliderId}>{p.label ?? p.name}</label>
+                    <div className="inline-row">
+                      <span className="slider-value">
+                        {Number.isInteger(p.step) ? p.value : p.value.toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        className="slider-play-btn"
+                        aria-pressed={isPlaying}
+                        aria-label={
+                          isPlaying
+                            ? `Ferma animazione ${p.label ?? p.name}`
+                            : `Anima ${p.label ?? p.name}`
+                        }
+                        title={isPlaying ? 'Pausa animazione' : 'Anima parametro'}
+                        onClick={() => setPlayingParam((curr) => (curr === p.name ? null : p.name))}
+                      >
+                        {isPlaying ? (
+                          <Pause size={12} aria-hidden="true" />
+                        ) : (
+                          <Play size={12} aria-hidden="true" />
+                        )}
+                      </button>
                     </div>
-                    <input
-                      id={sliderId}
-                      type="range"
-                      min={p.min}
-                      max={p.max}
-                      step={p.step}
-                      value={p.value}
-                      onChange={(e) => handleParamChange(p.name, Number(e.target.value))}
-                    />
                   </div>
-                );
-              })}
-            </div>
-          )}
-
-          {measures.length > 0 && (
-            <div className="measures-row" aria-label="Misure calcolate in tempo reale">
-              {measures.map((m) => (
-                <div className="measure-pill" key={m.label}>
-                  <span>{m.label}:</span>
-                  <strong>{m.value}</strong>
+                  <input
+                    id={sliderId}
+                    type="range"
+                    min={p.min}
+                    max={p.max}
+                    step={p.step}
+                    value={p.value}
+                    onChange={(e) => handleParamChange(p.name, Number(e.target.value))}
+                  />
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            })}
+          </div>
+        )}
 
+        {measures.length > 0 && (
+          <div className="measures-row" aria-label="Misure calcolate in tempo reale">
+            {measures.map((m) => (
+              <div className="measure-pill" key={m.label}>
+                <span>{m.label}:</span>
+                <strong>{m.value}</strong>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="inline-row" style={{ marginLeft: 'auto' }}>
           {onResetScene && (
             <button
               type="button"
@@ -240,8 +281,22 @@ export const SceneViewport: React.FC<SceneViewportProps> = ({
               Ripristina
             </button>
           )}
+          <button
+            type="button"
+            className="viz-btn"
+            aria-pressed={isFullscreen}
+            onClick={() => setIsFullscreen((f) => !f)}
+            title={isFullscreen ? 'Esci da schermo intero (F / Esc)' : 'Schermo intero (F)'}
+          >
+            {isFullscreen ? (
+              <Minimize2 size={14} aria-hidden="true" />
+            ) : (
+              <Maximize2 size={14} aria-hidden="true" />
+            )}
+            <span style={{ marginLeft: 5 }}>{isFullscreen ? 'Riduci' : 'Schermo intero'}</span>
+          </button>
         </div>
-      )}
-    </>
+      </div>
+    </div>
   );
 };

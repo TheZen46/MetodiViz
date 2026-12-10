@@ -326,6 +326,31 @@ export function evaluateSceneMeasures(scene: SceneSpec): ComputedMeasure[] {
           }
         }
       }
+
+      if (fnName === 'evalAt') {
+        const parts = arg.split(',').map((s) => s.trim());
+        const target = scene.objects.find((o) => o.id === parts[0]);
+        if (target && parts.length >= 2) {
+          if (target.kind === 'plot') {
+            const fn = compileRealExpr(target.expr, scope);
+            const xFn = compileRealExpr(parts[1], scope);
+            if (fn && xFn) {
+              const v = fn({ x: xFn({}) });
+              results.push({ label: m.label, value: Number.isFinite(v) ? v.toFixed(4) : '-' });
+              continue;
+            }
+          } else if ((target.kind === 'surface' || target.kind === 'levelset') && parts.length >= 3) {
+            const fn = compileRealExpr(target.expr, scope);
+            const xFn = compileRealExpr(parts[1], scope);
+            const yFn = compileRealExpr(parts[2], scope);
+            if (fn && xFn && yFn) {
+              const v = fn({ x: xFn({}), y: yFn({}) });
+              results.push({ label: m.label, value: Number.isFinite(v) ? v.toFixed(4) : '-' });
+              continue;
+            }
+          }
+        }
+      }
     }
 
     // Fallback: evaluate arithmetic/LaTeX expression against parameters

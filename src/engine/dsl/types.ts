@@ -174,7 +174,7 @@ export interface ProofOverlayConfig {
   showJumpMean?: boolean;
   showTangentVector?: boolean;
   showExactIntegral?: boolean;
-  fourierPreset?: 'square' | 'sawtooth';
+  fourierPreset?: 'square' | 'sawtooth' | 'triangle' | 'abs';
   fourierMode?: 'signal' | 'kernel' | 'phi';
   tangentPoint?: { x: number; y: number } | null;
   sectionZ?: number | null;

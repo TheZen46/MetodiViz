@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   contourIntegralComplex,
   curveLengthExact,
+  darboux1D,
   darbouxSums2D,
+  directionalDerivative2D,
   divergenceVerify2D,
   estimateResidue,
   evaluateFourierPartialSum,
   fourierCoefficients,
+  fourierL2Error,
   gaussGreenVerify,
   hessian2D,
   polygonalLength,
@@ -112,5 +115,28 @@ describe('numerics engine', () => {
     const saddleRes = hessian2D((x, y) => x * x - y * y, 0, 0);
     expect(saddleRes.classification).toBe('Punto di sella');
     expect(saddleRes.det).toBeLessThan(0);
+  });
+
+  it('computes directional derivative, Fourier L2 error decay and 1D Darboux brackets', () => {
+    // f(x, y) = x^2 + 2y at (1, 0): grad = (2, 2); along theta = pi/4 -> (2 + 2)/sqrt(2) = 2*sqrt(2)
+    const dv = directionalDerivative2D((x, y) => x * x + 2 * y, 1, 0, Math.PI / 4);
+    expect(dv).toBeCloseTo(2 * Math.SQRT2, 3);
+
+    const tri = (x: number) => {
+      let t = (x + Math.PI) % (2 * Math.PI);
+      if (t < 0) t += 2 * Math.PI;
+      t -= Math.PI;
+      return 1 - (2 * Math.abs(t)) / Math.PI;
+    };
+    const low = fourierCoefficients(tri, 2, 256);
+    const high = fourierCoefficients(tri, 14, 256);
+    expect(fourierL2Error(tri, high.a0, high.ak, high.bk)).toBeLessThan(
+      fourierL2Error(tri, low.a0, low.ak, low.bk)
+    );
+
+    const db = darboux1D((x) => x * x, 0, 2, 16);
+    expect(db.lower).toBeLessThan(8 / 3);
+    expect(db.upper).toBeGreaterThan(8 / 3);
+    expect(db.midpoint).toBeCloseTo(8 / 3, 2);
   });
 });

@@ -12,13 +12,16 @@ import {
 import { adaptPlotColor, extractLevelSegments2D } from '../engine/math/colorPalettes';
 import { getEffectiveComplexBounds } from '../engine/math/domainColoring';
 import {
+  darboux1D,
   dirichletKernel,
   evaluateFourierPartialSum,
   fourierCoefficients,
+  fourierL2Error,
   integrateFieldLineRK4,
   partialDerivatives2D,
   vectorFieldCurlAndDiv,
 } from '../engine/math/numerics';
+import { exportScene2DToSvg } from '../engine/math/svgExport';
 
 interface View2DProps {
   scene: SceneSpec;
@@ -28,6 +31,7 @@ interface View2DProps {
 }
 
 type Tool2D = 'pan' | 'probe' | 'addPoint' | 'flow';
+type FourierSignalKind = 'square' | 'sawtooth' | 'triangle' | 'abs';
 
 interface Camera2D {
   xMin: number;
@@ -59,17 +63,20 @@ function defaultEqualAspect(scene: SceneSpec): boolean {
   );
 }
 
-function fourierSignalFn(preset: 'square' | 'sawtooth'): (x: number) => number {
+function fourierSignalFn(preset: FourierSignalKind): (x: number) => number {
   const wrapPi = (x: number) => {
     let t = (x + Math.PI) % (2 * Math.PI);
     if (t < 0) t += 2 * Math.PI;
     return t - Math.PI;
   };
   if (preset === 'sawtooth') {
-    return (x: number) => {
-      const t = wrapPi(x);
-      return t / Math.PI;
-    };
+    return (x: number) => wrapPi(x) / Math.PI;
+  }
+  if (preset === 'triangle') {
+    return (x: number) => 1 - (2 * Math.abs(wrapPi(x))) / Math.PI;
+  }
+  if (preset === 'abs') {
+    return (x: number) => Math.abs(wrapPi(x)) / Math.PI;
   }
   return (x: number) => {
     const t = wrapPi(x);
@@ -100,6 +107,13 @@ function drawArrow(
   ctx.fill();
 }
 
+function triggerDownload(filename: string, url: string) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+}
+
 export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onAddPoint }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -111,6 +125,14 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       Boolean(scene.overlay?.showCurlHeatmap) ||
       scene.objects.some((o) => o.kind === 'vectorfield' && o.visible && o.showCurlHeatmap)
   );
+  const [fourierSignal, setFourierSignal] = useState<FourierSignalKind>(
+    () => scene.overlay?.fourierPreset ?? 'square'
+  );
+  const [showSpectrum, setShowSpectrum] = useState(false);
+  const [showIntegral, setShowIntegral] = useState(false);
+  const [intA, setIntA] = useState(() => Number((scene.range.x[0] * 0.4).toFixed(2)));
+  const [intB, setIntB] = useState(() => Number((scene.range.x[1] * 0.4).toFixed(2)));
+  const [intN, setIntN] = useState(10);
   const [isPanning, setIsPanning] = useState(false);
   const [cam, setCam] = useState<Camera2D>(() => ({
     xMin: scene.range.x[0],
@@ -126,7 +148,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
   } | null>(null);
 
   const rangeKey = `${scene.range.x[0]},${scene.range.x[1]},${scene.range.y[0]},${scene.range.y[1]}`;
-  const sceneContextKey = `${rangeKey}|${scene.objects.map((o) => `${o.id}:${o.kind}`).join(',')}`;
+  const sceneContextKey = `${rangeKey}|${scene.objects.map((o) => `${o.id}:${o.kind}`).join(',')}|${scene.overlay?.fourierPreset ?? ''}`;
 
   useEffect(() => {
     setCam({
@@ -141,6 +163,13 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       Boolean(scene.overlay?.showCurlHeatmap) ||
         scene.objects.some((o) => o.kind === 'vectorfield' && o.visible && o.showCurlHeatmap)
     );
+    if (scene.overlay?.fourierPreset) {
+      setFourierSignal(scene.overlay.fourierPreset);
+    }
+    const span = scene.range.x[1] - scene.range.x[0];
+    const mid = 0.5 * (scene.range.x[0] + scene.range.x[1]);
+    setIntA(Number((mid - span * 0.25).toFixed(2)));
+    setIntB(Number((mid + span * 0.25).toFixed(2)));
   }, [sceneContextKey]);
 
   const scope = useMemo(() => buildParamScope(scene), [scene]);
@@ -165,11 +194,29 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
   const fourierData = useMemo(() => {
     if (scene.overlay?.mode !== 'fourier') return null;
     const N = Math.max(1, Math.min(50, Math.round(scope.N ?? 5)));
-    const preset = scene.overlay.fourierPreset ?? 'square';
-    const fn = fourierSignalFn(preset);
+    const fn = fourierSignalFn(fourierSignal);
     const coeffs = fourierCoefficients(fn, N, 512);
-    return { N, preset, fn, coeffs };
-  }, [scene.overlay, scope.N]);
+    const l2Error = fourierL2Error(fn, coeffs.a0, coeffs.ak, coeffs.bk, 256);
+    const spectrum = coeffs.ak.map((a, idx) => ({
+      k: idx + 1,
+      mag: Math.hypot(a, coeffs.bk[idx] ?? 0),
+    }));
+    return { N, preset: fourierSignal, fn, coeffs, l2Error, spectrum };
+  }, [scene.overlay, scope.N, fourierSignal]);
+
+  const firstPlotObj = useMemo(
+    () => scene.objects.find((o): o is PlotObject => o.kind === 'plot' && o.visible) ?? null,
+    [scene.objects]
+  );
+
+  const darbouxStats = useMemo(() => {
+    if (!showIntegral || !firstPlotObj) return null;
+    const fn = compileRealExpr(firstPlotObj.expr, scope);
+    if (!fn) return null;
+    const lo = Math.min(intA, intB);
+    const hi = Math.max(intA, intB);
+    return darboux1D((x) => fn({ x }), lo, hi, intN);
+  }, [showIntegral, firstPlotObj, scope, intA, intB, intN]);
 
   // Draw loop
   useEffect(() => {
@@ -208,7 +255,6 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       ctx.restore();
     };
 
-    // Background
     ctx.fillStyle = theme === 'dark' ? '#121417' : '#f5f2eb';
     ctx.fillRect(0, 0, w, h);
 
@@ -217,7 +263,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
     );
     const domains = scene.objects.filter((o): o is DomainObject => o.kind === 'domain' && o.visible);
 
-    // Draw grid (independent stepX / stepY so wide ranges keep crisp Y lines)
+    // Grid
     const stepX = niceStep(spanX);
     const stepY = niceStep(spanY);
     const pxPerStepX = (stepX / spanX) * w;
@@ -281,6 +327,32 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       ctx.stroke();
     }
 
+    // Interactive 1D Darboux / Riemann rectangles
+    if (darbouxStats && darbouxStats.rects.length > 0) {
+      const yZero = toScreenY(0);
+      for (const r of darbouxStats.rects) {
+        const sx0 = toScreenX(r.x0);
+        const sx1 = toScreenX(r.x1);
+        const rw = Math.max(1, sx1 - sx0);
+
+        const yLowTop = toScreenY(r.minY);
+        const yUpTop = toScreenY(r.maxY);
+
+        ctx.fillStyle =
+          theme === 'dark' ? 'rgba(56, 189, 248, 0.20)' : 'rgba(2, 132, 199, 0.18)';
+        ctx.fillRect(sx0, Math.min(yLowTop, yZero), rw, Math.abs(yZero - yLowTop));
+
+        ctx.fillStyle =
+          theme === 'dark' ? 'rgba(229, 169, 60, 0.24)' : 'rgba(154, 77, 8, 0.20)';
+        ctx.fillRect(sx0, Math.min(yUpTop, yLowTop), rw, Math.abs(yUpTop - yLowTop));
+
+        ctx.strokeStyle =
+          theme === 'dark' ? 'rgba(229, 169, 60, 0.7)' : 'rgba(154, 77, 8, 0.65)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx0, Math.min(yUpTop, yZero), rw, Math.abs(yZero - yUpTop));
+      }
+    }
+
     // Domains (Gauss-Green)
     for (const dom of domains) {
       const aFn = compileRealExpr(dom.aExpr, scope);
@@ -292,7 +364,6 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       const b = bFn({});
       const samples = 80;
 
-      // Curl heatmap inside domain if requested and vector field present
       if (showHeatmap && vectorFields[0]) {
         const vf = vectorFields[0];
         const F1 = compileRealExpr(vf.fxExpr, scope);
@@ -329,7 +400,6 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
         }
       }
 
-      // Fill domain polygon
       ctx.beginPath();
       for (let i = 0; i <= samples; i++) {
         const x = a + ((b - a) * i) / samples;
@@ -441,7 +511,6 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
         }
       }
 
-      // User-clicked RK4 flow lines
       const flowColor = adaptPlotColor('#facc15', theme);
       for (const seed of flowSeeds) {
         const pts = integrateFieldLineRK4(
@@ -463,7 +532,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       }
     }
 
-    // Fourier specialized overlays
+    // Fourier overlays
     if (fourierData) {
       const fMode = scene.overlay?.fourierMode ?? 'signal';
       const samples = 420;
@@ -606,7 +675,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       ctx.setLineDash([]);
     }
 
-    // Level sets (shared Marching Squares)
+    // Level sets
     const levelSets = scene.objects.filter((o): o is LevelSetObject => o.kind === 'levelset' && o.visible);
     for (const ls of levelSets) {
       const fn = compileRealExpr(ls.expr, scope);
@@ -709,7 +778,7 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
       ctx.stroke();
       ctx.setLineDash([]);
     }
-  }, [scene, scope, cam, theme, flowSeeds, probe, fourierData, equalAspect, showHeatmap]);
+  }, [scene, scope, cam, theme, flowSeeds, probe, fourierData, equalAspect, showHeatmap, darbouxStats]);
 
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -903,15 +972,23 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
   const handleSavePng = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
-    a.download = 'metodiviz-2d.png';
-    a.click();
+    triggerDownload('metodiviz-2d.png', canvas.toDataURL('image/png'));
+  };
+
+  const handleSaveSvg = () => {
+    const svg = exportScene2DToSvg(scene, theme, 900, 560, equalAspect);
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    triggerDownload('metodiviz-2d.svg', url);
+    URL.revokeObjectURL(url);
   };
 
   const hasVectorField = scene.objects.some((o) => o.kind === 'vectorfield' && o.visible);
   const hasDomainAndField =
     hasVectorField && scene.objects.some((o) => o.kind === 'domain' && o.visible);
+  const maxSpectrumMag = fourierData
+    ? Math.max(1e-6, ...fourierData.spectrum.map((s) => s.mag))
+    : 1;
 
   return (
     <div className="viz-wrapper">
@@ -976,6 +1053,28 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
               Mappa rotore
             </button>
           )}
+          {firstPlotObj && (
+            <button
+              type="button"
+              className="viz-btn"
+              aria-pressed={showIntegral}
+              onClick={() => setShowIntegral((v) => !v)}
+              title="Visualizza somme di Darboux e integrale su [a, b]"
+            >
+              Integrale [a,b]
+            </button>
+          )}
+          {fourierData && (
+            <button
+              type="button"
+              className="viz-btn"
+              aria-pressed={showSpectrum}
+              onClick={() => setShowSpectrum((v) => !v)}
+              title="Mostra lo spettro delle ampiezze armoniche c_k"
+            >
+              Spettro
+            </button>
+          )}
           {flowSeeds.length > 0 && (
             <button type="button" className="viz-btn" onClick={() => setFlowSeeds([])}>
               Pulisci Tracce
@@ -998,8 +1097,91 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
           <button type="button" className="viz-btn" onClick={handleSavePng}>
             Salva PNG
           </button>
+          <button type="button" className="viz-btn" onClick={handleSaveSvg}>
+            Salva SVG
+          </button>
         </div>
       </div>
+
+      {fourierData && (
+        <div className="viz-subbar">
+          <div className="inline-row" style={{ flexWrap: 'wrap', justifyContent: 'space-between' }}>
+            <label htmlFor="fourier-signal-select" style={{ gap: 8 }}>
+              Segnale test:
+              <select
+                id="fourier-signal-select"
+                className="select-input"
+                style={{ width: 'auto' }}
+                value={fourierSignal}
+                onChange={(e) => setFourierSignal(e.target.value as FourierSignalKind)}
+              >
+                <option value="square">Onda quadra</option>
+                <option value="sawtooth">Dente di sega</option>
+                <option value="triangle">Onda triangolare</option>
+                <option value="abs">Modulo |x|/π</option>
+              </select>
+            </label>
+            <span className="slider-value">
+              Errore L² (N={fourierData.N}): {fourierData.l2Error.toFixed(4)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {showIntegral && firstPlotObj && (
+        <div className="viz-subbar">
+          <div className="inline-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <label htmlFor="darboux-a" style={{ gap: 6 }}>
+              a =
+              <input
+                id="darboux-a"
+                type="number"
+                step={0.2}
+                className="text-input"
+                style={{ width: 84 }}
+                value={intA}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n)) setIntA(n);
+                }}
+              />
+            </label>
+            <label htmlFor="darboux-b" style={{ gap: 6 }}>
+              b =
+              <input
+                id="darboux-b"
+                type="number"
+                step={0.2}
+                className="text-input"
+                style={{ width: 84 }}
+                value={intB}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n)) setIntB(n);
+                }}
+              />
+            </label>
+            <label htmlFor="darboux-n" style={{ gap: 6 }}>
+              Partizioni n = {intN}
+              <input
+                id="darboux-n"
+                type="range"
+                min={2}
+                max={40}
+                step={1}
+                value={intN}
+                onChange={(e) => setIntN(Number(e.target.value))}
+              />
+            </label>
+            {darbouxStats && (
+              <span className="slider-value">
+                S_inf: {darbouxStats.lower.toFixed(3)} | ∫ f ≈ {darbouxStats.midpoint.toFixed(3)} |
+                S_sup: {darbouxStats.upper.toFixed(3)}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="viz-canvas-host" ref={hostRef}>
         <canvas
@@ -1018,6 +1200,26 @@ export const View2D: React.FC<View2DProps> = ({ scene, theme, onUpdatePoint, onA
           onWheel={handleWheel}
         />
       </div>
+
+      {showSpectrum && fourierData && (
+        <div className="fourier-spectrum-panel" aria-label="Spettro ampiezze armoniche di Fourier">
+          <div className="spectrum-header">
+            <span>Spettro armonico |c_k| = √(a_k² + b_k²) (prime {Math.min(fourierData.spectrum.length, 24)} armoniche)</span>
+            <span>a₀/2 = {(fourierData.coeffs.a0 / 2).toFixed(3)}</span>
+          </div>
+          <div className="spectrum-bars">
+            {fourierData.spectrum.slice(0, 24).map((bar) => {
+              const pct = Math.max(3, Math.round((bar.mag / maxSpectrumMag) * 100));
+              return (
+                <div className="spectrum-col" key={bar.k} title={`k=${bar.k}: |c_k|=${bar.mag.toFixed(3)}`}>
+                  <div className="spectrum-bar" style={{ height: `${pct}%` }} />
+                  <span className="spectrum-k">{bar.k}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="viz-hud">
         {probe ? (

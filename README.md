@@ -2,7 +2,7 @@
 
 Applicazione web locale per studiare le dimostrazioni del corso di Metodi Matematici attraverso grafici interattivi 3D, 2D e nel piano complesso. Funziona interamente nel browser, senza backend esterni.
 
-Il progetto è alla versione `0.4.0`: oltre a tutte le 18 dimostrazioni del corso e ai 5 laboratori da lavagna, offre palette calibrate WCAG per grafici 3D/2D/complessi, sezioni `z = c` con curva di intersezione estratta in 3D, animazione Play/Pause degli slider, pannelli ridimensionabili, condivisione tramite link `#scene=...` ed esportazione PNG.
+Il progetto è alla versione `0.6.0`: oltre a tutte le 18 dimostrazioni del corso e ai 9 laboratori da lavagna (inclusi Taylor 2D, Schwarz/Peano, olomorfia conforme e singolarità), integra piano tangente e paraboloide di Taylor al 2° ordine in 3D, sezione direzionale rotante, mini-mappa 2D delle curve di livello, spettro ed errore L² di Fourier, somme di Darboux 1D, griglia conforme complessa, modalità esame orale con timer e mappa dei teoremi, note personali, Undo/Redo, misure visive in Sandbox, salvataggio automatico della bozza Sandbox, auto-aggiornatore con conferma utente, esportazione PNG/SVG e stampa PDF.
 
 ## Stato delle dimostrazioni
 
@@ -25,9 +25,9 @@ La modalità Sandbox permette di costruire scene personali in due modi sincroniz
 
 Tutti e tre i visualizzatori rispondono direttamente al mouse senza scrivere codice:
 
-- Nella vista 3D puoi ruotare a 360 gradi, cambiare proiezione (`3D`, `XY`, `XZ`, `YZ`), attivare il wireframe, scegliere la modalità colore (`Altezza`, `Unico`, `Neutro`), tagliare la superficie con un piano orizzontale `z = c` vedendo la curva di intersezione estratta in 3D, esportare PNG, leggere coordinate e gradiente con la sonda, posizionare punti e tracciare il piano tangente (con normale e gradiente).
-- Nella vista 2D puoi fare pan e zoom sul cursore, attivare la scala `1:1` o la mappa rotore, trascinare punti sul piano, leggere funzioni, gradienti, rotore e divergenza con la sonda, tracciare linee di flusso RK4 ed esportare PNG.
-- Nella vista del piano complesso puoi alternare tra `Senza colori`, `Sfumato` e `Isolinee` (con legenda fase/modulo), leggere `z` e `f(z)` con la sonda, aggiungere poli con un clic, trascinare i poli dentro o fuori dal contorno `C`, spostare o ridimensionare `C` ed esportare PNG.
+- Nella vista 3D puoi ruotare a 360 gradi, cambiare proiezione (`3D`, `XY`, `XZ`, `YZ`), attivare il wireframe, scegliere la modalità colore (`Altezza`, `Unico`, `Neutro`), tagliare la superficie con un piano orizzontale `z = c` o una sezione verticale direzionale `v`, affiancare la mini-mappa 2D delle curve di livello, confrontare piano tangente e paraboloide di Taylor al 2° ordine, ed esportare PNG.
+- Nella vista 2D puoi fare pan e zoom sul cursore, attivare `Scala 1:1`, mappa rotore, rettangoli di Darboux / integrale su `[a, b]`, spettro delle armoniche e test su 4 segnali di Fourier, sonde su curve di livello e domini, ed esportare PNG o SVG vettoriale.
+- Nella vista del piano complesso puoi alternare tra `Senza colori`, `Sfumato` e `Isolinee` (con legenda fase/modulo), attivare `Griglia f(z)` per osservare la conformità delle trasformazioni olomorfe, leggere `z` e `f(z)` con la sonda, aggiungere o trascinare poli e contorno `C`, ed esportare PNG o SVG.
 
 ## Requisiti e avvio
 
@@ -51,6 +51,7 @@ Su Windows puoi fare doppio clic su `avvia.bat`, su macOS o Linux puoi eseguire 
 | `npm run typecheck` | Controlla i tipi TypeScript senza generare file |
 | `npm run build` | Esegue il check dei tipi e genera il bundle statico in `dist/` |
 | `npm run preview` | Avvia il server locale sul bundle compilato |
+| `npm run update` | Verifica e applica aggiornamenti da GitHub da terminale |
 
 ## Struttura delle cartelle
 

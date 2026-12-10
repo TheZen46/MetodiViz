@@ -1,10 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Share2, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff, Redo2, Share2, Trash2, Undo2 } from 'lucide-react';
 import { parseDsl } from '../engine/dsl/dslParser';
 import { serializeSceneToDsl } from '../engine/dsl/dslSerializer';
 import { DSL_PRESETS } from '../engine/dsl/presets';
 import { encodeSceneToHash } from '../engine/dsl/shareUrl';
-import { DslDiagnostic, SceneObject, SceneSpec, ViewMode } from '../engine/dsl/types';
+import { DslDiagnostic, MeasureDef, SceneObject, SceneSpec, ViewMode } from '../engine/dsl/types';
 import { MathLatexInput } from './MathLatexInput';
 import { SceneViewport } from './SceneViewport';
 import { useSplitWidth } from './useSplitWidth';
@@ -23,7 +23,17 @@ interface SavedSceneItem {
   view: ViewMode;
 }
 
+type MeasureTemplateKey =
+  | 'expr'
+  | 'hessianDet'
+  | 'hessianClass'
+  | 'length'
+  | 'integral1D'
+  | 'contourIntegral'
+  | 'residuesSum';
+
 const SAVED_SCENES_KEY = 'metodiviz.savedScenes.v1';
+const MAX_HISTORY = 40;
 
 function loadSavedScenes(): SavedSceneItem[] {
   try {
@@ -52,6 +62,47 @@ function nextParamName(params: SceneSpec['params']): string {
   let idx = 1;
   while (used.has(`p_${idx}`)) idx++;
   return `p_${idx}`;
+}
+
+function isOnlySliderValueChange(prev: SceneSpec, next: SceneSpec): boolean {
+  if (
+    prev.view !== next.view ||
+    prev.objects !== next.objects ||
+    prev.measures !== next.measures ||
+    prev.range !== next.range ||
+    prev.params.length !== next.params.length
+  ) {
+    return false;
+  }
+  return prev.params.some((p, i) => p.value !== next.params[i].value);
+}
+
+function buildMeasureFromTemplate(kind: MeasureTemplateKey, scene: SceneSpec): MeasureDef {
+  const surfId = scene.objects.find((o) => o.kind === 'surface')?.id ?? 'S';
+  const curveId =
+    scene.objects.find((o) => o.kind === 'polygonal' || o.kind === 'curve')?.id ?? 'gamma';
+  const plotId = scene.objects.find((o) => o.kind === 'plot')?.id ?? 'f';
+  const contourId = scene.objects.find((o) => o.kind === 'contour')?.id ?? 'C';
+
+  switch (kind) {
+    case 'hessianDet':
+      return { label: `det H_${surfId}(0,0)`, expr: `hessianDet(${surfId}, 0, 0)` };
+    case 'hessianClass':
+      return { label: `Classificazione ${surfId}`, expr: `hessianClass(${surfId}, 0, 0)` };
+    case 'length':
+      return { label: `Lunghezza ${curveId}`, expr: `length(${curveId})` };
+    case 'integral1D':
+      return {
+        label: `Integrale ${plotId}`,
+        expr: `integral1D(${plotId}, ${scene.range.x[0]}, ${scene.range.x[1]})`,
+      };
+    case 'contourIntegral':
+      return { label: `∮_${contourId} f(z)dz`, expr: `contourIntegral(${contourId})` };
+    case 'residuesSum':
+      return { label: `2πi ∑ Res`, expr: `residuesSum(${contourId})` };
+    default:
+      return { label: 'Valore espressione', expr: '2 * \\pi' };
+  }
 }
 
 interface NumFieldProps {
@@ -131,9 +182,15 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
     | 'pole'
     | 'contour'
   >('surface');
+  const [measureTpl, setMeasureTpl] = useState<MeasureTemplateKey>('expr');
   const [savedScenes, setSavedScenes] = useState<SavedSceneItem[]>(loadSavedScenes);
   const [saveName, setSaveName] = useState('');
   const [shareStatus, setShareStatus] = useState('');
+
+  const historyRef = useRef<{ past: SceneSpec[]; future: SceneSpec[] }>({ past: [], future: [] });
+  const [historyMeta, setHistoryMeta] = useState({ canUndo: false, canRedo: false });
+  const sceneRef = useRef(scene);
+  sceneRef.current = scene;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const shareTimerRef = useRef<number | null>(null);
@@ -153,17 +210,91 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
     };
   }, []);
 
-  const applySceneFromUi = (next: SceneSpec) => {
+  const syncHistoryMeta = () => {
+    setHistoryMeta({
+      canUndo: historyRef.current.past.length > 0,
+      canRedo: historyRef.current.future.length > 0,
+    });
+  };
+
+  const applySceneFromUi = (next: SceneSpec, recordHistory = true) => {
+    if (recordHistory) {
+      const prev = sceneRef.current;
+      historyRef.current.past = [...historyRef.current.past.slice(-(MAX_HISTORY - 1)), structuredClone(prev)];
+      historyRef.current.future = [];
+      syncHistoryMeta();
+    }
     onSceneChange(next);
     setDslText(serializeSceneToDsl(next));
     setDslErrors([]);
   };
+
+  const handleViewportSceneChange = (next: SceneSpec) => {
+    const sliderOnly = isOnlySliderValueChange(sceneRef.current, next);
+    applySceneFromUi(next, !sliderOnly);
+  };
+
+  const handleUndo = useCallback(() => {
+    const h = historyRef.current;
+    if (h.past.length === 0) return;
+    const target = h.past[h.past.length - 1];
+    h.past = h.past.slice(0, -1);
+    h.future = [structuredClone(sceneRef.current), ...h.future.slice(0, MAX_HISTORY - 1)];
+    syncHistoryMeta();
+    onSceneChange(target);
+    setDslText(serializeSceneToDsl(target));
+    setDslErrors([]);
+  }, [onSceneChange]);
+
+  const handleRedo = useCallback(() => {
+    const h = historyRef.current;
+    if (h.future.length === 0) return;
+    const target = h.future[0];
+    h.future = h.future.slice(1);
+    h.past = [...h.past.slice(-(MAX_HISTORY - 1)), structuredClone(sceneRef.current)];
+    syncHistoryMeta();
+    onSceneChange(target);
+    setDslText(serializeSceneToDsl(target));
+    setDslErrors([]);
+  }, [onSceneChange]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'MATH-FIELD')
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleUndo, handleRedo]);
 
   const handleDslEdit = (text: string) => {
     setDslText(text);
     const res = parseDsl(text);
     setDslErrors(res.errors);
     if (res.errors.length === 0) {
+      historyRef.current.past = [
+        ...historyRef.current.past.slice(-(MAX_HISTORY - 1)),
+        structuredClone(sceneRef.current),
+      ];
+      historyRef.current.future = [];
+      syncHistoryMeta();
       onSceneChange(res.scene);
     }
   };
@@ -274,6 +405,14 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
     });
   };
 
+  const handleAddMeasure = () => {
+    const nextMeasure = buildMeasureFromTemplate(measureTpl, scene);
+    applySceneFromUi({
+      ...scene,
+      measures: [...scene.measures, nextMeasure],
+    });
+  };
+
   const handleSaveCurrentScene = () => {
     const trimmed = saveName.trim();
     if (!trimmed) return;
@@ -327,7 +466,7 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
       setDslText(text);
       const parsed = parseDsl(text);
       setDslErrors(parsed.errors);
-      if (parsed.errors.length === 0) onSceneChange(parsed.scene);
+      if (parsed.errors.length === 0) applySceneFromUi(parsed.scene);
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -401,6 +540,28 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
           >
             Codice MathScene DSL
           </button>
+          <div className="sandbox-history-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={!historyMeta.canUndo}
+              onClick={handleUndo}
+              aria-label="Annulla ultima modifica"
+              title="Annulla (Ctrl+Z)"
+            >
+              <Undo2 size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={!historyMeta.canRedo}
+              onClick={handleRedo}
+              aria-label="Ripeti modifica annullata"
+              title="Ripeti (Ctrl+Y)"
+            >
+              <Redo2 size={15} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="split-left-scroll">
@@ -440,9 +601,9 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                   const preset = DSL_PRESETS.find((p) => p.id === val);
                   if (preset) {
                     const res = parseDsl(preset.dsl);
+                    applySceneFromUi(res.scene);
                     setDslText(preset.dsl);
                     setDslErrors(res.errors);
-                    onSceneChange(res.scene);
                   }
                 }}
               >
@@ -651,9 +812,9 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                       onClick={() => {
                         const preset = DSL_PRESETS[0];
                         const res = parseDsl(preset.dsl);
+                        applySceneFromUi(res.scene);
                         setDslText(preset.dsl);
                         setDslErrors(res.errors);
-                        onSceneChange(res.scene);
                       }}
                     >
                       Carica primo preset
@@ -1021,6 +1182,82 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
 
               <div className="object-card">
                 <div className="object-card-head">
+                  <strong>Misure live ({scene.measures.length})</strong>
+                </div>
+                <label htmlFor="measure-template-select" className="field-label">
+                  Aggiungi una misura calcolata in tempo reale
+                </label>
+                <div className="inline-row">
+                  <select
+                    id="measure-template-select"
+                    className="select-input"
+                    style={{ flex: 1 }}
+                    value={measureTpl}
+                    onChange={(e) => setMeasureTpl(e.target.value as MeasureTemplateKey)}
+                  >
+                    <option value="expr">Espressione LaTeX libera</option>
+                    <option value="hessianDet">Determinante Hessiana in (0,0)</option>
+                    <option value="hessianClass">Classificazione Hessiana in (0,0)</option>
+                    <option value="length">Lunghezza curva / poligonale</option>
+                    <option value="integral1D">Integrale definito 1D</option>
+                    <option value="contourIntegral">Integrale di contorno complessa</option>
+                    <option value="residuesSum">2πi · Somma dei residui</option>
+                  </select>
+                  <button type="button" className="ghost-btn" onClick={handleAddMeasure}>
+                    + Misura
+                  </button>
+                </div>
+
+                {scene.measures.map((m, mIdx) => (
+                  <div className="param-edit-row" key={`measure-${mIdx}`}>
+                    <div className="inline-row">
+                      <input
+                        type="text"
+                        aria-label={`Etichetta misura ${mIdx + 1}`}
+                        className="text-input"
+                        value={m.label}
+                        onChange={(e) => {
+                          const label = e.target.value;
+                          applySceneFromUi({
+                            ...scene,
+                            measures: scene.measures.map((item, i) =>
+                              i === mIdx ? { ...item, label } : item
+                            ),
+                          });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Elimina misura ${m.label}`}
+                        onClick={() =>
+                          applySceneFromUi({
+                            ...scene,
+                            measures: scene.measures.filter((_, i) => i !== mIdx),
+                          })
+                        }
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                    <MathLatexInput
+                      label={`Espressione (${m.label || 'misura'})`}
+                      value={m.expr}
+                      onChange={(expr) =>
+                        applySceneFromUi({
+                          ...scene,
+                          measures: scene.measures.map((item, i) =>
+                            i === mIdx ? { ...item, expr } : item
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="object-card">
+                <div className="object-card-head">
                   <strong>Le mie scene salvate ({savedScenes.length})</strong>
                 </div>
                 <label htmlFor="save-scene-name" className="field-label">
@@ -1061,9 +1298,9 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
                             className="viz-btn"
                             onClick={() => {
                               const parsed = parseDsl(item.dsl);
+                              applySceneFromUi(parsed.scene);
                               setDslText(item.dsl);
                               setDslErrors(parsed.errors);
-                              onSceneChange(parsed.scene);
                             }}
                           >
                             Carica
@@ -1165,7 +1402,7 @@ export const SandboxWorkspace: React.FC<SandboxWorkspaceProps> = ({
         <SceneViewport
           scene={scene}
           theme={theme}
-          onSceneChange={applySceneFromUi}
+          onSceneChange={handleViewportSceneChange}
           allowAddObjects
         />
       </div>

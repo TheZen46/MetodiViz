@@ -369,4 +369,321 @@ export const EXAM_LABS: ProofDefinition[] = [
       },
     ],
   },
+  {
+    id: 'lab-06-taylor2d',
+    number: 'L6',
+    title: 'Formula di Taylor in due variabili',
+    block: 1,
+    blockLabel: 'Laboratori da lavagna',
+    lecturer: 'Pinamonti',
+    sourceFile: 'Formula di Taylor in più variabili.md',
+    status: 'ready',
+    statementLatex:
+      'f(x_0 + h) = f(x_0) + \\nabla f(x_0)\\cdot h + \\frac{1}{2} h^T H_f(x_0) h + o(\\|h\\|^2)',
+    hypotheses: [
+      'f ∈ C² su un aperto contenente x_0 = (x_0, y_0)',
+      'L’ordine 1 coincide con il piano tangente; l’ordine 2 aggiunge la curvatura quadratica data dall’Hessiana H_f',
+    ],
+    steps: [
+      {
+        title: '1. Approssimazione lineare (piano tangente) vs quadratica',
+        explanation:
+          'Attiva Piano Tangente e Taylor 2° ord. nella barra superiore 3D, poi clicca vicino a (0, 0) per confrontare il piano lineare giallo con il paraboloide quadratico di Taylor!',
+        formulasLatex: [
+          'T_1(h) = f(x_0) + \\nabla f(x_0)\\cdot h, \\qquad T_2(h) = T_1(h) + \\frac{1}{2}(f_{xx}h_1^2 + 2f_{xy}h_1h_2 + f_{yy}h_2^2)',
+        ],
+        scene: {
+          view: '3d',
+          range: { x: [-2.2, 2.2], y: [-2.2, 2.2], z: [-0.6, 1.5] },
+          params: [
+            { name: 'a', value: 1.0, min: 0.4, max: 2.2, step: 0.1, label: 'Frequenza a' },
+          ],
+          objects: [
+            {
+              kind: 'surface',
+              id: 'f',
+              expr: 'e^{-\\frac{x^2 + y^2}{2}} \\cos(a x)',
+              color: '#38bdf8',
+              visible: true,
+            },
+            {
+              kind: 'point',
+              id: 'O',
+              x: 0,
+              y: 0,
+              z: 1,
+              label: '(0,0,1)',
+              color: '#e5a93c',
+              visible: true,
+            },
+          ],
+          measures: [
+            { label: 'det H(0,0)', expr: 'hessianDet(f, 0, 0)' },
+            { label: 'Classificazione in (0,0)', expr: 'hessianClass(f, 0, 0)' },
+          ],
+        },
+      },
+      {
+        title: '2. Legame tra resto di Peano e derivata direzionale',
+        explanation:
+          'Usa Derivata v e Mappa 2D per ruotare il taglio verticale: lungo ogni direzione v la parabola osculatrice T_2 replica sia la pendenza iniziale sia la curvatura secondaria.',
+        formulasLatex: [
+          'f(x_0 + t v) - T_2(t v) = o(t^2) \\quad (t \\to 0)',
+        ],
+        scene: {
+          view: '3d',
+          range: { x: [-2.2, 2.2], y: [-2.2, 2.2], z: [-0.6, 1.5] },
+          params: [
+            { name: 'a', value: 1.3, min: 0.4, max: 2.2, step: 0.1, label: 'Frequenza a' },
+          ],
+          objects: [
+            {
+              kind: 'surface',
+              id: 'f',
+              expr: 'e^{-\\frac{x^2 + y^2}{2}} \\cos(a x)',
+              color: '#38bdf8',
+              visible: true,
+            },
+          ],
+          measures: [
+            { label: 'f_xx(0,0)', expr: 'hessianFxx(f, 0, 0)' },
+            { label: 'det H(0,0)', expr: 'hessianDet(f, 0, 0)' },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: 'lab-07-schwarz-peano',
+    number: 'L7',
+    title: 'Teorema di Schwarz e controesempio di Peano',
+    block: 1,
+    blockLabel: 'Laboratori da lavagna',
+    lecturer: 'Pinamonti',
+    sourceFile: 'Teorema di Schwarz.md',
+    status: 'ready',
+    statementLatex:
+      'f \\in C^2(\\Omega) \\implies \\partial_{xy} f = \\partial_{yx} f; \\qquad \\text{Peano: } f(x,y)=xy\\frac{x^2-y^2}{x^2+y^2} \\text{ ha } f_{xy}(0,0)=-1 \\neq 1=f_{yx}(0,0)',
+    hypotheses: [
+      'Se f_xy e f_yx esistono in un intorno e sono continue in x_0, allora coincidono (Schwarz)',
+      'Senza la continuità delle derivate miste l’ordine di derivazione può cambiare il risultato',
+    ],
+    steps: [
+      {
+        title: '1. Caso regolare C²: le derivate miste commutano',
+        explanation:
+          'Per f(x, y) = x²y + sin(x)y le derivate seconde miste sono continue ovunque: f_xy(x,y) = 2x + cos(x) = f_yx(x,y).',
+        formulasLatex: [
+          '\\partial_y(\\partial_x f) = \\partial_y(2xy + y\\cos x) = 2x + \\cos x = \\partial_x(\\partial_y f)',
+        ],
+        scene: {
+          view: '3d',
+          range: { x: [-2, 2], y: [-2, 2], z: [-4, 4] },
+          params: [],
+          objects: [
+            {
+              kind: 'surface',
+              id: 'f',
+              expr: 'x^2 y + \\sin(x) y',
+              color: '#34d399',
+              visible: true,
+            },
+          ],
+          measures: [
+            { label: 'det H(0,0)', expr: 'hessianDet(f, 0, 0)' },
+          ],
+        },
+      },
+      {
+        title: '2. Superficie di Peano: torsione nell’origine',
+        explanation:
+          'Riduci lo slider ε verso 0.001 e osserva la sella a 4 lobi di Peano: lungo gli assi le derivate prime valgono ±y o ∓x, generando f_xy(0,0) = -1 e f_yx(0,0) = +1.',
+        formulasLatex: [
+          '\\partial_x f(0, y) = -y \\implies \\partial_{yx} f(0,0) = -1, \\qquad \\partial_y f(x, 0) = x \\implies \\partial_{xy} f(0,0) = +1',
+        ],
+        scene: {
+          view: '3d',
+          range: { x: [-1.5, 1.5], y: [-1.5, 1.5], z: [-1, 1] },
+          params: [
+            { name: 'epsilon', value: 0.02, min: 0.001, max: 0.3, step: 0.005, label: 'Regolarizzatore ε' },
+          ],
+          objects: [
+            {
+              kind: 'surface',
+              id: 'peano',
+              expr: '\\frac{x y (x^2 - y^2)}{x^2 + y^2 + \\varepsilon}',
+              color: '#e5a93c',
+              visible: true,
+            },
+          ],
+          measures: [
+            { label: 'Valore su bisettrice (0.5, 0.25)', expr: 'evalAt(peano, 0.5, 0.25)' },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: 'lab-08-conformal-holomorphic',
+    number: 'L8',
+    title: 'Olomorfia, Cauchy-Riemann e griglia conforme',
+    block: 4,
+    blockLabel: 'Laboratori da lavagna',
+    lecturer: 'Benini',
+    sourceFile: '11 - Condizioni di Cauchy-Riemann.md',
+    status: 'ready',
+    statementLatex:
+      'f \\text{ olomorfa con } f\'(z_0)\\neq 0 \\text{ è conforme (conserva angoli e orientazione)}; \\quad f(z)=\\bar{z} \\text{ inverte l’orientazione}',
+    hypotheses: [
+      'Condizioni di Cauchy-Riemann u_x = v_y, u_y = -v_x equivalgono a una matrice Jacobiana di roto-omotetia',
+      'Attiva Griglia f(z) nel visualizzatore per vedere l’immagine delle rette x = cost e y = cost',
+    ],
+    steps: [
+      {
+        title: '1. Funzione olomorfa f(z) = z²: ortogonalità preservata',
+        explanation:
+          'Attiva il pulsante Griglia f(z) in alto sul piano complesso: le curve immagine delle rette orizzontali e verticali si intersecano ancora a 90 gradi ovunque tranne in z = 0 dove f\'(0) = 0.',
+        formulasLatex: [
+          'w = z^2 = (x^2 - y^2) + i(2xy), \\qquad u_x = 2x = v_y,\\; u_y = -2y = -v_x',
+        ],
+        scene: {
+          view: 'complex',
+          range: { x: [-2.8, 2.8], y: [-2.2, 2.2], z: [-1, 1] },
+          params: [],
+          objects: [
+            {
+              kind: 'complexFn',
+              id: 'f',
+              expr: 'z^2',
+              visible: true,
+              domainColoring: true,
+            },
+            {
+              kind: 'pole',
+              id: 'z_0',
+              re: 0.9,
+              im: 0.6,
+              label: 'z₀',
+              color: '#e5a93c',
+              visible: true,
+            },
+          ],
+          measures: [
+            { label: 'f(z₀) = z₀²', expr: 'evalComplexAt(f, 0.9, 0.6)' },
+          ],
+        },
+      },
+      {
+        title: '2. Controesempio non olomorfo f(z) = z̄',
+        explanation:
+          'Con f(z) = z̄ le equazioni di Cauchy-Riemann falliscono (u_x = 1 ma v_y = -1): lo spettro cromatico si riflette rispetto all’asse reale e la mappa inverte l’orientazione.',
+        formulasLatex: [
+          '\\bar{z} = x - iy \\implies u_x = 1 \\neq -1 = v_y \\implies \\text{non derivabile in senso complesso}',
+        ],
+        scene: {
+          view: 'complex',
+          range: { x: [-2.8, 2.8], y: [-2.2, 2.2], z: [-1, 1] },
+          params: [],
+          objects: [
+            {
+              kind: 'complexFn',
+              id: 'f',
+              expr: '\\bar{z}',
+              visible: true,
+              domainColoring: true,
+            },
+            {
+              kind: 'pole',
+              id: 'z_0',
+              re: 0.9,
+              im: 0.6,
+              label: 'z₀',
+              color: '#38bdf8',
+              visible: true,
+            },
+          ],
+          measures: [
+            { label: 'f(z₀) = z̄₀', expr: 'evalComplexAt(f, 0.9, 0.6)' },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: 'lab-09-singularities',
+    number: 'L9',
+    title: 'Classificazione delle singolarità isolate',
+    block: 4,
+    blockLabel: 'Laboratori da lavagna',
+    lecturer: 'Benini',
+    sourceFile: '14 - Teorema dei residui.md',
+    status: 'ready',
+    statementLatex:
+      '\\text{Eliminabile: } \\lim_{z\\to z_0} f(z)\\in\\mathbb{C}; \\qquad \\text{Polo: } \\lim_{z\\to z_0} |f(z)|=+\\infty; \\qquad \\text{Essenziale: } \\nexists\\lim_{z\\to z_0} f(z)',
+    hypotheses: [
+      'La parte principale dello sviluppo di Laurent intorno a z_0 distingue i tre casi (0 termini, finiti termini, infiniti termini)',
+    ],
+    steps: [
+      {
+        title: '1. Singolarità eliminabile: sin(z)/z',
+        explanation:
+          'Attorno a z = 0 il modulo resta limitato vicino a 1 e la fase cambia lentamente con continuità: nessun avvolgimento di colore attorno all’origine, residuo nullo.',
+        formulasLatex: [
+          '\\frac{\\sin z}{z} = 1 - \\frac{z^2}{3!} + \\frac{z^4}{5!} - \\dots \\implies \\operatorname{Res}(f, 0) = 0',
+        ],
+        scene: {
+          view: 'complex',
+          range: { x: [-3.2, 3.2], y: [-2.4, 2.4], z: [-1, 1] },
+          params: [{ name: 'r', value: 1.0, min: 0.2, max: 2.5, step: 0.1, label: 'Punto test r' }],
+          objects: [
+            { kind: 'complexFn', id: 'f', expr: '\\frac{\\sin(z)}{z}', visible: true, domainColoring: true },
+            { kind: 'contour', id: 'C', shape: 'circle', cx: 0, cy: 0, rx: 1.2, ry: 1.2, color: '#38bdf8', visible: true },
+            { kind: 'pole', id: 'z_0', re: 0, im: 0, label: '0 (elim.)', color: '#22c55e', visible: true },
+          ],
+          measures: [
+            { label: '∮_C f(z)dz', expr: 'contourIntegral(C)' },
+            { label: 'f(r)', expr: 'evalComplexAt(f, r, 0)' },
+          ],
+        },
+      },
+      {
+        title: '2. Polo doppio: 1/z²',
+        explanation:
+          'Attorno a z = 0 l’arcobaleno dei colori compie due giri completi (ordine m = 2) e la luminosità esplode simmetricamente al centro. Attiva Isolinee per vedere i cerchi di livello.',
+        formulasLatex: [
+          'f(z) = \\frac{1}{z^2} \\implies \\text{polo di ordine } 2,\\quad \\operatorname{Res}(f, 0) = 0',
+        ],
+        scene: {
+          view: 'complex',
+          range: { x: [-2.5, 2.5], y: [-2.0, 2.0], z: [-1, 1] },
+          params: [],
+          objects: [
+            { kind: 'complexFn', id: 'f', expr: '\\frac{1}{z^2}', visible: true, domainColoring: true },
+            { kind: 'contour', id: 'C', shape: 'circle', cx: 0, cy: 0, rx: 1.1, ry: 1.1, color: '#f43f5e', visible: true },
+            { kind: 'pole', id: 'z_0', re: 0, im: 0, label: '0 (polo 2)', color: '#e5a93c', visible: true },
+          ],
+          measures: [{ label: '∮_C f(z)dz', expr: 'contourIntegral(C)' }],
+        },
+      },
+      {
+        title: '3. Singolarità essenziale: exp(1/z)',
+        explanation:
+          'Per Casorati-Weierstrass in ogni intorno di z = 0 la funzione assume valori arbitrariamente vicini a qualsiasi complesso: avvicinandosi da destra |e^{1/x}| esplode, da sinistra tende a 0.',
+        formulasLatex: [
+          'e^{1/z} = \\sum_{n=0}^{\\infty} \\frac{1}{n!\\,z^n} \\implies \\operatorname{Res}(e^{1/z}, 0) = c_{-1} = 1',
+        ],
+        scene: {
+          view: 'complex',
+          range: { x: [-2.2, 2.2], y: [-1.8, 1.8], z: [-1, 1] },
+          params: [],
+          objects: [
+            { kind: 'complexFn', id: 'f', expr: 'e^{\\frac{1}{z}}', visible: true, domainColoring: true },
+            { kind: 'contour', id: 'C', shape: 'circle', cx: 0, cy: 0, rx: 1.0, ry: 1.0, color: '#e5a93c', visible: true },
+            { kind: 'pole', id: 'z_0', re: 0, im: 0, label: '0 (essenz.)', color: '#f43f5e', visible: true },
+          ],
+          measures: [{ label: '∮_C e^{1/z}dz (≈ 2πi)', expr: 'contourIntegral(C)' }],
+        },
+      },
+    ],
+  },
 ];

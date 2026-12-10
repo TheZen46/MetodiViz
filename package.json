@@ -1,7 +1,7 @@
 {
   "name": "metodiviz",
   "private": false,
-  "version": "0.4.0",
+  "version": "0.6.0",
   "type": "module",
   "license": "AGPL-3.0-only",
   "author": "Zen",
@@ -23,6 +23,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "update": "node scripts/check-update.mjs",
     "postinstall": "node scripts/copy-mathlive-assets.mjs"
   },
   "dependencies": {
